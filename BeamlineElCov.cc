@@ -355,7 +355,6 @@ void BeamlineElCov() {
                 std::swap(ev.recoEndY[trk_idx], ev.recoBeginY[trk_idx]);
                 std::swap(ev.recoEndZ[trk_idx], ev.recoBeginZ[trk_idx]);
 
-                std::reverse(ev.recoResR[trk_idx].begin(), ev.recoResR[trk_idx].end());
                 std::reverse(ev.recoDEDX[trk_idx].begin(), ev.recoDEDX[trk_idx].end());
             } else {
                 ev.isTrackInverted.push_back(false);
@@ -1086,6 +1085,7 @@ void BeamlineElCov() {
         const double initialKE  = WCKE - calculatedEnLoss;
 
         ev.weight *= GetKEWeight(hWeightsFrontFace, initialKE);
+        ev.weight *= CompositionCVWeight(ev.truthPrimaryPDG); // beam composition central value (Helpers.h)
 
         ///////////////////////////
         // Get truth information //
@@ -1235,6 +1235,7 @@ void BeamlineElCov() {
             std::reverse(ev.wcMatchEDep.begin(), ev.wcMatchEDep.end());
             std::reverse(ev.wcMatchXPos.begin(), ev.wcMatchXPos.end());
             std::reverse(ev.wcMatchYPos.begin(), ev.wcMatchYPos.end());
+            reverseBack = true;
         }
 
         // At this point, we want to fill the incident kinetic energy histograms

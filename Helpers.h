@@ -1,6 +1,7 @@
 #pragma once
 
 #include <vector>
+#include <cstdlib>
 #include <string>
 #include <algorithm>
 #include <cmath>
@@ -177,6 +178,26 @@ const double maxZ = 87.0;
 // Uncertainty on beamline muon and electron composition
 const double MUON_COMP_UNC     = 0.26;
 const double ELECTRON_COMP_UNC = 1.00;
+
+// Beam muon fraction r = N_mu / (N_pi + N_mu) after the through-going and small-track cuts (same values as the
+// three-channel analysis on master, see docs/BeamlineMuonComposition.md there).
+//   MUON_FRAC_MC: value in the MC sample as generated
+//   MUON_FRAC_CV, _LO, _HI: data-driven central value and +-1 sigma from the composition template fit
+// The MC is re-weighted to MUON_FRAC_CV with CompositionCVWeight(), keeping N_pi + N_mu fixed. The environment
+// variable MUON_CV_R overrides the central value (MUON_CV_R=0.312074 gives back the MC composition).
+const double MUON_FRAC_MC = 0.312074;
+const double MUON_FRAC_CV = 0.136;
+const double MUON_FRAC_LO = 0.112;
+const double MUON_FRAC_HI = 0.153;
+inline double MuonFractionCV() {
+    static const double r = []() { const char* v = std::getenv("MUON_CV_R"); return v ? std::atof(v) : MUON_FRAC_CV; }();
+    return r;
+}
+inline double CompositionCVWeight(int primaryPDG) {
+    if (primaryPDG == 13)   return MuonFractionCV() / MUON_FRAC_MC;
+    if (primaryPDG == -211) return (1.0 - MuonFractionCV()) / (1.0 - MUON_FRAC_MC);
+    return 1.0;
+}
 
 // Classify pions 
 double PION_CHI2_PION_VALUE     = 0.750; // 1.125

@@ -376,7 +376,6 @@ void GeneratorCov() {
                 std::swap(ev.recoEndY[trk_idx], ev.recoBeginY[trk_idx]);
                 std::swap(ev.recoEndZ[trk_idx], ev.recoBeginZ[trk_idx]);
 
-                std::reverse(ev.recoResR[trk_idx].begin(), ev.recoResR[trk_idx].end());
                 std::reverse(ev.recoDEDX[trk_idx].begin(), ev.recoDEDX[trk_idx].end());
             } else {
                 ev.isTrackInverted.push_back(false);
@@ -1111,6 +1110,7 @@ void GeneratorCov() {
         const double initialKE  = WCKE - calculatedEnLoss;
 
         ev.weight *= GetKEWeight(hWeightsFrontFace, initialKE);
+        ev.weight *= CompositionCVWeight(ev.truthPrimaryPDG); // beam composition central value (Helpers.h)
 
         ///////////////////////////
         // Get truth information //

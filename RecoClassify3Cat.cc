@@ -532,7 +532,6 @@ void RecoClassify3Cat() {
                 std::swap(ev.recoEndY[trk_idx], ev.recoBeginY[trk_idx]);
                 std::swap(ev.recoEndZ[trk_idx], ev.recoBeginZ[trk_idx]);
 
-                std::reverse(ev.recoResR[trk_idx].begin(), ev.recoResR[trk_idx].end());
                 std::reverse(ev.recoDEDX[trk_idx].begin(), ev.recoDEDX[trk_idx].end());
             } else {
                 ev.isTrackInverted.push_back(false);
@@ -1220,17 +1219,18 @@ void RecoClassify3Cat() {
         } else { calculatedEnLoss = energyLossCalculation(ev.WC4PrimaryX, ev.trajectoryInitialMomentumX, isData); }
         const double initialKE = WCKE - calculatedEnLoss;
 
-        hFrontFaceKENoWeightPre->Fill(initialKE);
+        hFrontFaceKENoWeightPre->Fill(initialKE, CompositionCVWeight(ev.truthPrimaryPDG));
         if (ev.truthPrimaryPDG == -211) {
-            hFrontFaceKEPionNoWeightPre->Fill(initialKE);
+            hFrontFaceKEPionNoWeightPre->Fill(initialKE, CompositionCVWeight(ev.truthPrimaryPDG));
         } else if (ev.truthPrimaryPDG == 13) {
-            hFrontFaceKEMuonNoWeightPre->Fill(initialKE);
+            hFrontFaceKEMuonNoWeightPre->Fill(initialKE, CompositionCVWeight(ev.truthPrimaryPDG));
         } else if (ev.truthPrimaryPDG == 11) {
-            hFrontFaceKEElectronNoWeightPre->Fill(initialKE);
+            hFrontFaceKEElectronNoWeightPre->Fill(initialKE, CompositionCVWeight(ev.truthPrimaryPDG));
         }
 
         // Reweigh!
         ev.weight *= GetKEWeight(hWeightsFrontFace, initialKE);
+        ev.weight *= CompositionCVWeight(ev.truthPrimaryPDG); // beam composition central value (Helpers.h)
 
         ////////////////////////////
         // Save truth information //
@@ -1450,16 +1450,16 @@ void RecoClassify3Cat() {
         }
 
         hFrontFaceKE->Fill(initialKE, ev.weight);
-        hFrontFaceKENoWeight->Fill(initialKE);
+        hFrontFaceKENoWeight->Fill(initialKE, CompositionCVWeight(ev.truthPrimaryPDG));
         if (ev.truthPrimaryPDG == -211) {
             hFrontFaceKEPion->Fill(initialKE, ev.weight);
-            hFrontFaceKEPionNoWeight->Fill(initialKE);
+            hFrontFaceKEPionNoWeight->Fill(initialKE, CompositionCVWeight(ev.truthPrimaryPDG));
         } else if (ev.truthPrimaryPDG == 13) {
             hFrontFaceKEMuon->Fill(initialKE, ev.weight);
-            hFrontFaceKEMuonNoWeight->Fill(initialKE);
+            hFrontFaceKEMuonNoWeight->Fill(initialKE, CompositionCVWeight(ev.truthPrimaryPDG));
         } else if (ev.truthPrimaryPDG == 11) {
             hFrontFaceKEElectron->Fill(initialKE, ev.weight);
-            hFrontFaceKEElectronNoWeight->Fill(initialKE);
+            hFrontFaceKEElectronNoWeight->Fill(initialKE, CompositionCVWeight(ev.truthPrimaryPDG));
         }
 
         //////////////////////////////////////
@@ -1610,12 +1610,14 @@ void RecoClassify3Cat() {
         //////////////////////
         
         // Check these are in order
+        bool reverseBack = false;
         if (ev.wcMatchZPos.size() > 1 && ev.wcMatchZPos.front() > ev.wcMatchZPos.back()) {
             std::reverse(ev.wcMatchZPos.begin(), ev.wcMatchZPos.end());
             std::reverse(ev.wcMatchDEDX.begin(), ev.wcMatchDEDX.end());
             std::reverse(ev.wcMatchEDep.begin(), ev.wcMatchEDep.end());
             std::reverse(ev.wcMatchXPos.begin(), ev.wcMatchXPos.end());
             std::reverse(ev.wcMatchYPos.begin(), ev.wcMatchYPos.end());
+            reverseBack = true;
         }
 
         double energyDeposited = 0.0;
@@ -1648,6 +1650,15 @@ void RecoClassify3Cat() {
             }
         }
         double energyAtVertex = initialKE - energyDeposited;
+
+        // Restore the original ordering: the stitched-segment PID below indexes these from the track end
+        if (reverseBack) {
+            std::reverse(ev.wcMatchZPos.begin(), ev.wcMatchZPos.end());
+            std::reverse(ev.wcMatchDEDX.begin(), ev.wcMatchDEDX.end());
+            std::reverse(ev.wcMatchEDep.begin(), ev.wcMatchEDep.end());
+            std::reverse(ev.wcMatchXPos.begin(), ev.wcMatchXPos.end());
+            std::reverse(ev.wcMatchYPos.begin(), ev.wcMatchYPos.end());
+        }
 
         ////////////////////////
         // Reduced volume cut //
@@ -1842,6 +1853,19 @@ void RecoClassify3Cat() {
         hNotScatter->Fill(ev.backgroundType, ev.weight);
 
         if (totalTaggedProtons > 0) {
+            if (secondaryTaggedProton == 0 && otherTaggedProton > 0) {
+                // Reject protons tagged only by mean dE/dx, as these are not very reliable (same as DataClassify.cc
+                // and the systematics macros)
+                if (ev.backgroundType == 0 || ev.backgroundType == 1) {
+                    hTrueAbsKERejected->Fill(ev.truthPrimaryVertexKE * 1000, ev.weight);
+                } else if (ev.backgroundType == 6 || ev.backgroundType == 12) {
+                    hTrueScatterKERejected->Fill(ev.truthPrimaryVertexKE * 1000, ev.weight);
+                } else if (ev.backgroundType == 7) {
+                    hTrueChExchKERejected->Fill(ev.truthPrimaryVertexKE * 1000, ev.weight);
+                }
+                continue;
+            }
+
             // Select as absorption (Np)
             hPionAbs->Fill(ev.backgroundType, ev.weight);
 

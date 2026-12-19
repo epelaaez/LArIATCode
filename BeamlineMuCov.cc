@@ -1,3 +1,4 @@
+#include "TSystem.h"
 #include "TFile.h"
 #include "TTree.h"
 #include "TString.h"
@@ -29,7 +30,23 @@ void BeamlineMuCov() {
     TGraph* gMuonTG = new TGraph();
 
     // Number of universes for this systematic
-    int NUM_UNIVERSES = 2; // +/- mu unc
+    int NUM_UNIVERSES = 2; // -/+ 1 sigma on the muon fraction
+
+    // Beam composition (Helpers.h): the MC is re-weighted to the data-driven muon fraction, and the two universes move
+    // the muon fraction to its -1 / +1 sigma values, keeping N_pi + N_mu fixed. MUON_CV_R overrides the central value;
+    // MUON_CV_R_LO / MUON_CV_R_HI override the universes (default: same relative variation as MUON_FRAC_LO / _HI).
+    auto envOr = [](const char* name, double def) { const char* v = gSystem->Getenv(name); return v ? std::atof(v) : def; };
+    const double R_CV = MuonFractionCV();
+    const double R_LO = envOr("MUON_CV_R_LO", R_CV * MUON_FRAC_LO / MUON_FRAC_CV);
+    const double R_HI = envOr("MUON_CV_R_HI", R_CV * MUON_FRAC_HI / MUON_FRAC_CV);
+    const double muonScale[2] = {R_LO / R_CV, R_HI / R_CV};
+    const double pionScale[2] = {(1.0 - R_LO) / (1.0 - R_CV), (1.0 - R_HI) / (1.0 - R_CV)};
+    auto beamCompositionWeight = [&](int primaryPDG, int iUniv) {
+        if (primaryPDG == 13)   return muonScale[iUniv];
+        if (primaryPDG == -211) return pionScale[iUniv];
+        return 1.0; // electrons are not varied by this systematic
+    };
+    std::cout << "Muon fraction r: CV = " << R_CV << " (MC " << MUON_FRAC_MC << "), universes = " << R_LO << ", " << R_HI << std::endl;
 
     // Initialize points
     initializeProtonPoints(gProton);
@@ -355,7 +372,6 @@ void BeamlineMuCov() {
                 std::swap(ev.recoEndY[trk_idx], ev.recoBeginY[trk_idx]);
                 std::swap(ev.recoEndZ[trk_idx], ev.recoBeginZ[trk_idx]);
 
-                std::reverse(ev.recoResR[trk_idx].begin(), ev.recoResR[trk_idx].end());
                 std::reverse(ev.recoDEDX[trk_idx].begin(), ev.recoDEDX[trk_idx].end());
             } else {
                 ev.isTrackInverted.push_back(false);
@@ -1086,6 +1102,7 @@ void BeamlineMuCov() {
         const double initialKE  = WCKE - calculatedEnLoss;
 
         ev.weight *= GetKEWeight(hWeightsFrontFace, initialKE);
+        ev.weight *= CompositionCVWeight(ev.truthPrimaryPDG); // beam composition central value (Helpers.h)
 
         ///////////////////////////
         // Get truth information //
@@ -1104,17 +1121,17 @@ void BeamlineMuCov() {
                 // Add to universes. For generator systematics, we do not vary the 
                 // incident flux, just the interacting flux
                 for (int iUniv = 0; iUniv < NUM_UNIVERSES; ++iUniv) {
-                    TrueIncidentKEUnivs[iUniv]->Fill(x, ev.weight);
+                    TrueIncidentKEUnivs[iUniv]->Fill(x, ev.weight * pionScale[iUniv]);
                 }
             }
         }
 
         if (ev.backgroundType == 0 || ev.backgroundType == 1) {
             hTruePionAbsKENom->Fill(ev.truthPrimaryVertexKE * 1000, ev.weight);
-            for (int iUniv = 0; iUniv < NUM_UNIVERSES; ++iUniv) TruePionAbsKEUnivs[iUniv]->Fill(ev.truthPrimaryVertexKE * 1000, ev.weight);
+            for (int iUniv = 0; iUniv < NUM_UNIVERSES; ++iUniv) TruePionAbsKEUnivs[iUniv]->Fill(ev.truthPrimaryVertexKE * 1000, ev.weight * pionScale[iUniv]);
         }  else if (ev.backgroundType == 6 || ev.backgroundType == 12) {
             hTruePionScatterKENom->Fill(ev.truthPrimaryVertexKE * 1000, ev.weight);
-            for (int iUniv = 0; iUniv < NUM_UNIVERSES; ++iUniv) TruePionScatterKEUnivs[iUniv]->Fill(ev.truthPrimaryVertexKE * 1000, ev.weight);
+            for (int iUniv = 0; iUniv < NUM_UNIVERSES; ++iUniv) TruePionScatterKEUnivs[iUniv]->Fill(ev.truthPrimaryVertexKE * 1000, ev.weight * pionScale[iUniv]);
         }
 
         //////////////////////////////
@@ -1235,6 +1252,7 @@ void BeamlineMuCov() {
             std::reverse(ev.wcMatchEDep.begin(), ev.wcMatchEDep.end());
             std::reverse(ev.wcMatchXPos.begin(), ev.wcMatchXPos.end());
             std::reverse(ev.wcMatchYPos.begin(), ev.wcMatchYPos.end());
+            reverseBack = true;
         }
 
         // At this point, we want to fill the incident kinetic energy histograms
@@ -1252,18 +1270,14 @@ void BeamlineMuCov() {
             // Add to incident KE if inside reduced volume
             if (isWithinReducedVolume(ev.wcMatchXPos.at(iDep), ev.wcMatchYPos.at(iDep), ev.wcMatchZPos.at(iDep))) {
                 hPionIncidentKENom->Fill(initialKE - energyDeposited, ev.weight);
-                PionIncidentKEUnivs[0]->Fill(initialKE - energyDeposited);
-                PionIncidentKEUnivs[1]->Fill(initialKE - energyDeposited);
+                PionIncidentKEUnivs[0]->Fill(initialKE - energyDeposited, ev.weight * beamCompositionWeight(ev.truthPrimaryPDG, 0));
+                PionIncidentKEUnivs[1]->Fill(initialKE - energyDeposited, ev.weight * beamCompositionWeight(ev.truthPrimaryPDG, 1));
 
-                if (ev.truthPrimaryPDG == 13) {
-                    PionIncidentKEUnivs[0]->Fill(initialKE - energyDeposited, -MUON_COMP_UNC * ev.weight);
-                    PionIncidentKEUnivs[1]->Fill(initialKE - energyDeposited, +MUON_COMP_UNC * ev.weight);
-                }
 
                 if (ev.truthPrimaryPDG == -211) {
                     hPionIncidentKETrueNom->Fill(initialKE - energyDeposited, ev.weight);
-                    PionIncidentKETrueUnivs[0]->Fill(initialKE - energyDeposited, ev.weight);
-                    PionIncidentKETrueUnivs[1]->Fill(initialKE - energyDeposited, ev.weight);
+                    PionIncidentKETrueUnivs[0]->Fill(initialKE - energyDeposited, ev.weight * pionScale[0]);
+                    PionIncidentKETrueUnivs[1]->Fill(initialKE - energyDeposited, ev.weight * pionScale[1]);
                 }
             }
         }
@@ -1387,12 +1401,8 @@ void BeamlineMuCov() {
             // Add weights to scatter
             hPionScatterKENom->Fill(energyAtVertex, ev.weight);
 
-            PionScatterKEUnivs[0]->Fill(energyAtVertex, ev.weight);
-            PionScatterKEUnivs[1]->Fill(energyAtVertex, ev.weight);
-            if (ev.truthPrimaryPDG == 13) {
-                PionScatterKEUnivs[0]->Fill(energyAtVertex, -MUON_COMP_UNC * ev.weight); 
-                PionScatterKEUnivs[1]->Fill(energyAtVertex, +MUON_COMP_UNC * ev.weight);
-            }
+            PionScatterKEUnivs[0]->Fill(energyAtVertex, ev.weight * beamCompositionWeight(ev.truthPrimaryPDG, 0));
+            PionScatterKEUnivs[1]->Fill(energyAtVertex, ev.weight * beamCompositionWeight(ev.truthPrimaryPDG, 1));
 
             if (ev.backgroundType == 0 || ev.backgroundType == 1) {
                 if (TrueEnergyBin != -1) TrueAbsAsByBinNom.at(TrueEnergyBin).at(1)->Fill(energyAtVertex, ev.weight);
@@ -1401,12 +1411,8 @@ void BeamlineMuCov() {
             } else {
                 hPionScatterKEBkgNom->Fill(energyAtVertex, ev.weight);
 
-                PionScatterKEBkgUnivs[0]->Fill(energyAtVertex, ev.weight);
-                PionScatterKEBkgUnivs[1]->Fill(energyAtVertex, ev.weight);
-                if (ev.truthPrimaryPDG == 13) {
-                    PionScatterKEBkgUnivs[0]->Fill(energyAtVertex, -MUON_COMP_UNC * ev.weight);
-                    PionScatterKEBkgUnivs[1]->Fill(energyAtVertex, +MUON_COMP_UNC * ev.weight);
-                }
+                PionScatterKEBkgUnivs[0]->Fill(energyAtVertex, ev.weight * beamCompositionWeight(ev.truthPrimaryPDG, 0));
+                PionScatterKEBkgUnivs[1]->Fill(energyAtVertex, ev.weight * beamCompositionWeight(ev.truthPrimaryPDG, 1));
             }
 
             continue;
@@ -1418,12 +1424,8 @@ void BeamlineMuCov() {
             // Add weights to abs
             hPionAbsKENom->Fill(energyAtVertex, ev.weight);
 
-            PionAbsKEUnivs[0]->Fill(energyAtVertex, ev.weight);
-            PionAbsKEUnivs[1]->Fill(energyAtVertex, ev.weight);
-            if (ev.truthPrimaryPDG == 13) {
-                PionAbsKEUnivs[0]->Fill(energyAtVertex, -MUON_COMP_UNC * ev.weight); 
-                PionAbsKEUnivs[1]->Fill(energyAtVertex, +MUON_COMP_UNC * ev.weight);
-            }
+            PionAbsKEUnivs[0]->Fill(energyAtVertex, ev.weight * beamCompositionWeight(ev.truthPrimaryPDG, 0));
+            PionAbsKEUnivs[1]->Fill(energyAtVertex, ev.weight * beamCompositionWeight(ev.truthPrimaryPDG, 1));
 
             if (ev.backgroundType == 0 || ev.backgroundType == 1) {
                 if (TrueEnergyBin != -1) TrueAbsAsByBinNom.at(TrueEnergyBin).at(0)->Fill(energyAtVertex, ev.weight);
@@ -1432,12 +1434,8 @@ void BeamlineMuCov() {
             } else {
                 hPionAbsKEBkgNom->Fill(energyAtVertex, ev.weight);
 
-                PionAbsKEBkgUnivs[0]->Fill(energyAtVertex, ev.weight);
-                PionAbsKEBkgUnivs[1]->Fill(energyAtVertex, ev.weight);
-                if (ev.truthPrimaryPDG == 13) {
-                    PionAbsKEBkgUnivs[0]->Fill(energyAtVertex, -MUON_COMP_UNC * ev.weight);
-                    PionAbsKEBkgUnivs[1]->Fill(energyAtVertex, +MUON_COMP_UNC * ev.weight);
-                }
+                PionAbsKEBkgUnivs[0]->Fill(energyAtVertex, ev.weight * beamCompositionWeight(ev.truthPrimaryPDG, 0));
+                PionAbsKEBkgUnivs[1]->Fill(energyAtVertex, ev.weight * beamCompositionWeight(ev.truthPrimaryPDG, 1));
             }
             
             continue;
@@ -1481,12 +1479,8 @@ void BeamlineMuCov() {
             // Add weights to abs
             hPionAbsKENom->Fill(energyAtVertex, ev.weight);
 
-            PionAbsKEUnivs[0]->Fill(energyAtVertex, ev.weight);
-            PionAbsKEUnivs[1]->Fill(energyAtVertex, ev.weight);
-            if (ev.truthPrimaryPDG == 13) {
-                PionAbsKEUnivs[0]->Fill(energyAtVertex, -MUON_COMP_UNC * ev.weight); 
-                PionAbsKEUnivs[1]->Fill(energyAtVertex, +MUON_COMP_UNC * ev.weight);
-            }
+            PionAbsKEUnivs[0]->Fill(energyAtVertex, ev.weight * beamCompositionWeight(ev.truthPrimaryPDG, 0));
+            PionAbsKEUnivs[1]->Fill(energyAtVertex, ev.weight * beamCompositionWeight(ev.truthPrimaryPDG, 1));
 
             if (ev.backgroundType == 0 || ev.backgroundType == 1) {
                 if (TrueEnergyBin != -1) TrueAbsAsByBinNom.at(TrueEnergyBin).at(0)->Fill(energyAtVertex, ev.weight);
@@ -1495,12 +1489,8 @@ void BeamlineMuCov() {
             } else {
                 hPionAbsKEBkgNom->Fill(energyAtVertex, ev.weight);
 
-                PionAbsKEBkgUnivs[0]->Fill(energyAtVertex, ev.weight);
-                PionAbsKEBkgUnivs[1]->Fill(energyAtVertex, ev.weight);
-                if (ev.truthPrimaryPDG == 13) {
-                    PionAbsKEBkgUnivs[0]->Fill(energyAtVertex, -MUON_COMP_UNC * ev.weight);
-                    PionAbsKEBkgUnivs[1]->Fill(energyAtVertex, +MUON_COMP_UNC * ev.weight);
-                }
+                PionAbsKEBkgUnivs[0]->Fill(energyAtVertex, ev.weight * beamCompositionWeight(ev.truthPrimaryPDG, 0));
+                PionAbsKEBkgUnivs[1]->Fill(energyAtVertex, ev.weight * beamCompositionWeight(ev.truthPrimaryPDG, 1));
             }
 
             continue;
@@ -1565,7 +1555,7 @@ void BeamlineMuCov() {
         std::vector<TH1D*> TotalEventsUniv = {hTruePionAbsKENom, hTruePionScatterKENom};
         std::vector<std::vector<std::vector<TH1D*>>> TrueRecoAsByBinUniv = {TrueAbsAsByBinNom, TrueScatterAsByBinNom};
         TH1D* RecoIncidentFluxUniv = PionIncidentKEUnivs[iUniv];
-        TH1D* TrueIncidentFluxUniv = hTrueIncidentKENom;
+        TH1D* TrueIncidentFluxUniv = TrueIncidentKEUnivs[iUniv];
         
         GetResponseMatrix(
             NUM_SIGNAL_TYPES, NUM_BINS_KE,
