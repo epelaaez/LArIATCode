@@ -4,9 +4,15 @@
 #include "TLegend.h"
 #include "TLine.h"
 #include "TLatex.h"
+#include "TPad.h"
+#include "THStack.h"
+#include "TGraphAsymmErrors.h"
+#include "TTree.h"
+#include "TObjString.h"
 #include "TH2D.h"
 #include "TProfile.h"
 #include "TPRegexp.h"
+#include "TSystem.h"
 
 #include <vector>
 
@@ -86,6 +92,129 @@ void DrawFractionCurves(
 
     c->SaveAs(SaveDir + Name + ".png");
     delete c;
+}
+
+// Draws one data / MC comparison (MC stacked by true particle, data with Poisson errors, data/MC ratio) inside an
+// existing pad, as one panel of a multi-panel canvas. Mirrors PrintDataVsMCContribPlot (Helpers.cc) without the
+// legend (drawn once per canvas by the caller) and with text lines in the top-left of the panel describing the
+// slice. Everything drawn is appended to `keep`, to be deleted by the caller once the canvas has been printed.
+void DrawDataVsMCContribOnPad(
+    TPad* pad,
+    TH1* hData,
+    const std::vector<TH1*>& mcHists,
+    const std::vector<int>& mcColors,
+    const TString& PanelTitle,
+    const std::vector<TString>& textLines,
+    const TString& XTitle,
+    const TString& YTitle,
+    int FontStyle,
+    double TextSize,
+    std::vector<TObject*>& keep
+) {
+    static int uid = 0; ++uid;
+    const double botFrac = 0.32, rScale = (1.0 - botFrac) / botFrac;
+    const int nb = hData->GetNbinsX();
+
+    pad->cd();
+    TPad* pTop = new TPad(Form("pTopSlice_%d", uid), "", 0, botFrac, 1, 1);
+    TPad* pBot = new TPad(Form("pBotSlice_%d", uid), "", 0, 0, 1, botFrac);
+    pTop->SetLeftMargin(0.17); pTop->SetRightMargin(0.04); pTop->SetBottomMargin(0.02); pTop->SetTopMargin(0.12);
+    pBot->SetLeftMargin(0.17); pBot->SetRightMargin(0.04); pBot->SetBottomMargin(0.40); pBot->SetTopMargin(0.04);
+    for (TPad* p : {pTop, pBot}) { p->SetTicks(1, 1); p->SetGridx(1); p->SetGridy(1); p->Draw(); }
+
+    // MC stack and total
+    TH1* hMCTotal = (TH1*) mcHists[0]->Clone(Form("hMCTotalSlice_%d", uid));
+    hMCTotal->Reset("ICESM");
+    THStack* st = new THStack(Form("stSlice_%d", uid), "");
+    for (size_t i = 0; i < mcHists.size(); ++i) {
+        TH1* h = (TH1*) mcHists[i]->Clone(Form("mcSlice_%d_%zu", uid, i));
+        h->SetFillColorAlpha(mcColors[i], 0.85);
+        h->SetLineColor(kBlack);
+        h->SetLineWidth(1);
+        st->Add(h, "HIST");
+        hMCTotal->Add(h);
+        keep.push_back(h);
+    }
+    TGraphAsymmErrors* gData = MakeDataGraphPoisson(hData);
+    gData->SetMarkerSize(0.9);
+    keep.push_back(hMCTotal); keep.push_back(st); keep.push_back(gData);
+
+    // Top pad: frame, MC stack, data
+    pTop->cd();
+    TH1* hFrame = (TH1*) hData->Clone(Form("hFrameSlice_%d", uid));
+    hFrame->Reset("ICESM");
+    hFrame->SetTitle(PanelTitle);
+    keep.push_back(hFrame);
+    for (TAxis* ax : {hFrame->GetXaxis(), hFrame->GetYaxis()}) {
+        ax->CenterTitle(true); ax->SetTitleFont(FontStyle); ax->SetLabelFont(FontStyle);
+        ax->SetTitleSize(TextSize); ax->SetLabelSize(TextSize * 0.85);
+    }
+    hFrame->GetXaxis()->SetLabelSize(0.0); hFrame->GetXaxis()->SetTitleSize(0.0);
+    hFrame->GetYaxis()->SetTitle(YTitle);
+    hFrame->GetYaxis()->SetTitleOffset(1.15);
+    hFrame->GetYaxis()->SetNdivisions(506);
+
+    double ymax = 0.0;
+    for (int i = 1; i <= nb; ++i) {
+        double n = hData->GetBinContent(i);
+        double hi = n + (n > 0 ? gData->GetErrorYhigh(i - 1) : 0.0);
+        ymax = std::max({ymax, hi, hMCTotal->GetBinContent(i)});
+    }
+    hFrame->SetMaximum(ymax > 0 ? 1.7 * ymax : 1.0);
+    hFrame->SetMinimum(0.0);
+    hFrame->Draw("HIST");
+    st->Draw("HIST SAME NOCLEAR");
+    gData->Draw("P SAME");
+
+    for (size_t i = 0; i < textLines.size(); ++i) {
+        TLatex* txt = new TLatex(0.21, 0.80 - 0.075 * i, textLines[i]);
+        txt->SetNDC(); txt->SetTextFont(FontStyle); txt->SetTextSize(TextSize * 0.9); txt->SetTextAlign(13);
+        txt->Draw();
+        keep.push_back(txt);
+    }
+
+    // Bottom pad: data / MC
+    pBot->cd();
+    TGraphAsymmErrors* gRatio = new TGraphAsymmErrors(nb);
+    for (int i = 1; i <= nb; ++i) {
+        double x = hData->GetXaxis()->GetBinCenter(i), ex = 0.5 * hData->GetXaxis()->GetBinWidth(i);
+        double d = std::max(0.0, hData->GetBinContent(i)), mc = hMCTotal->GetBinContent(i);
+        if (mc > 0.0) {
+            gRatio->SetPoint(i - 1, x, d / mc);
+            gRatio->SetPointError(i - 1, ex, ex, gData->GetErrorYlow(i - 1) / mc, gData->GetErrorYhigh(i - 1) / mc);
+        } else {
+            gRatio->SetPoint(i - 1, x, -10.0); // off scale
+            gRatio->SetPointError(i - 1, 0, 0, 0, 0);
+        }
+    }
+    gRatio->SetMarkerStyle(20); gRatio->SetMarkerSize(0.9);
+    gRatio->SetLineColor(kBlack); gRatio->SetMarkerColor(kBlack);
+    keep.push_back(gRatio);
+
+    TH1* hR = (TH1*) hData->Clone(Form("hRatioFrameSlice_%d", uid));
+    hR->Reset("ICESM");
+    hR->SetTitle("");
+    keep.push_back(hR);
+    for (TAxis* ax : {hR->GetXaxis(), hR->GetYaxis()}) {
+        ax->CenterTitle(true); ax->SetTitleFont(FontStyle); ax->SetLabelFont(FontStyle);
+        ax->SetTitleSize(TextSize * rScale); ax->SetLabelSize(TextSize * 0.85 * rScale);
+        ax->SetTickLength(0.02 * rScale);
+    }
+    hR->GetXaxis()->SetTitle(XTitle);
+    hR->GetXaxis()->SetTitleOffset(1.1);
+    hR->GetXaxis()->SetNdivisions(505);
+    hR->GetYaxis()->SetTitle("Data/MC");
+    hR->GetYaxis()->SetTitleOffset(0.5);
+    hR->GetYaxis()->SetNdivisions(503);
+    hR->SetMinimum(0.0);
+    hR->SetMaximum(2.5);
+    hR->Draw("HIST");
+    gRatio->Draw("P SAME");
+
+    TLine* l1 = new TLine(hData->GetXaxis()->GetXmin(), 1.0, hData->GetXaxis()->GetXmax(), 1.0);
+    l1->SetLineStyle(2); l1->SetLineWidth(2);
+    l1->Draw("SAME");
+    keep.push_back(l1);
 }
 
 void SecondaryStudiesPlots(
@@ -276,6 +405,263 @@ void SecondaryStudiesPlots(
             comp.title, comp.xlabel, "Tracks",
             FontStyle, TextSize, true, nullptr, true
         );
+    }
+
+    //////////////////////////////////////////////////////////////////////////////
+    // Reco KE of secondaries in selected events: category x PID tag x containment //
+    //////////////////////////////////////////////////////////////////////////////
+    // Two normalizations per slice: MC scaled to the number of data events at the secondary PID stage ("per event"),
+    // and MC scaled to the data integral of the slice ("shape"). The bin width adapts to the data statistics, and
+    // slices with fewer than SEL_KE_MIN_DATA data tracks are listed but not drawn.
+    if (getData(secSelKEName(0, 0, 0)) && getMC(secSelKEName(0, 0, 0) + trueNames[0])) {
+        const double SEL_KE_MIN_DATA = 20, SEL_KE_FINE_DATA = 300; // tracks: below -> skip; above -> 40 MeV bins, else 80 MeV bins
+        TString selDir = SaveDir + "SelectedKE/";
+        gSystem->mkdir(selDir, true);
+        std::vector<TString> catLabels  = {"abs 0p", "abs Np", "scatter"};
+        // Plot titles spell out the selection rule: abs Np needs at least one chi^2-tagged proton (mean dE/dx protons alone
+        // are rejected), scatter takes a pion tagged either way
+        std::vector<TString> catTitles  = {"abs 0p", "abs Np (#geq 1 #chi^{2}-tagged p)", "scatter (any #pi tag)"};
+        std::vector<TString> tagLabels  = {"all secondaries", "p (#chi^{2})", "p (mean dE/dx)", "p (any tag)", "#pi (#chi^{2})", "#pi (mean dE/dx)", "#pi (any tag)"};
+        std::vector<TString> contLabels = {"", ", contained", ", exiting"};
+
+        std::cout << std::endl << "Selected events (data / MC scaled): ";
+        for (int cat = 0; cat < 3; ++cat)
+            std::cout << Form("%s %.0f / %.1f   ", catLabels[cat].Data(), getData("hSelNumEvents")->GetBinContent(cat + 1), scale * getMC("hSelNumEvents")->GetBinContent(cat + 1));
+        std::cout << std::endl << "Reco KE of secondaries in selected events (data tracks, MC tracks scaled per event, data/MC):" << std::endl;
+        // abs 0p is skipped: by construction those events have no tagged secondary near the vertex
+        for (int cat = 1; cat < 3; ++cat) for (int tag = 0; tag < 7; ++tag) for (int cont = 0; cont < 3; ++cont) {
+            if (cat == 1 && tag == 3) continue; // abs Np: every secondary is proton-tagged, so p (any tag) = all secondaries
+            TString base = secSelKEName(cat, tag, cont);
+            TH1D* hData  = getData(base);
+            if (!hData) continue;
+            double nData = hData->Integral(), nMC = 0;
+            for (TH1* h : getMCSplit(base)) nMC += h->Integral();
+            TString title = Form("Selected %s: %s%s", catTitles[cat].Data(), tagLabels[tag].Data(), contLabels[cont].Data());
+            bool drawn = nData >= SEL_KE_MIN_DATA;
+            std::cout << Form("  %-48s %6.0f %8.1f %6.2f%s", base.Data(), nData, nMC, nMC > 0 ? nData / nMC : 0.0, drawn ? "" : "   (too few data tracks, not drawn)") << std::endl;
+            if (!drawn) continue;
+            int rebin = nData >= SEL_KE_FINE_DATA ? rebinKE : 2 * rebinKE;
+            TString name = base; name.ReplaceAll("hSelSecRecoKE_", "");
+            PrintDataVsMCContribPlot(
+                selDir, name,
+                rebinned(hData, rebin), getMCSplit(base, false, rebin), trueLabels, mcColors,
+                title + " (normalized to events)", "Reco calorimetric KE [MeV]", "Tracks",
+                FontStyle, TextSize, true, nullptr, true
+            );
+            PrintDataVsMCContribPlot(
+                selDir, name + "_Shape",
+                rebinned(hData, rebin), getMCSplit(base, true, rebin), trueLabels, mcColors,
+                title + " (area normalized)", "Reco calorimetric KE [MeV]", "Tracks",
+                FontStyle, TextSize, true, nullptr, true
+            );
+        }
+    } else {
+        std::cout << "No hSelSecRecoKE histograms in the input files (rerun the classifiers) - skipping the selected-event KE plots" << std::endl;
+    }
+
+    //////////////////////////////////////////////////////////////////////////////////////////////
+    // Reco KE of secondaries in selected events, sliced by the incident pion KE at the vertex   //
+    //////////////////////////////////////////////////////////////////////////////////////////////
+    // Same category x PID tag x containment slices as above, but split by the reco KE of the incident pion at the
+    // interaction vertex (energyAtVertex, the analysis KE bins ARRAY_KE_BINS). One multi-panel figure per slice:
+    // inclusive panel, one panel per incident KE bin, and a legend panel with the per-bin data / MC counts.
+    // Built from the SelectedEvents trees so that the incident KE bins can be changed without rerunning the
+    // classifiers. The containment split needs the "contained=" field in the per-track summary (written by
+    // classifiers run after 2026-11-06); trees without it only fill the "All" containment slice.
+    {
+        const std::vector<double>& sliceEdges = ARRAY_KE_BINS;
+        const int nSlices = (int) sliceEdges.size() - 1;
+        const int inclusive = nSlices; // index of the "all incident KE" slice
+        const double SLICE_MIN_DATA = 20; // inclusive data tracks below which the figure is skipped
+        TString sliceDir = SaveDir + "SelectedKE/IncidentKE/";
+        gSystem->mkdir(sliceDir, true);
+        std::vector<TString> catLabels  = {"abs 0p", "abs Np", "scatter"};
+        // Plot titles spell out the selection rule: abs Np needs at least one chi^2-tagged proton (mean dE/dx protons alone
+        // are rejected), scatter takes a pion tagged either way
+        std::vector<TString> catTitles  = {"abs 0p", "abs Np (#geq 1 #chi^{2}-tagged p)", "scatter (any #pi tag)"};
+        std::vector<TString> tagLabels  = {"all secondaries", "p (#chi^{2})", "p (mean dE/dx)", "p (any tag)", "#pi (#chi^{2})", "#pi (mean dE/dx)", "#pi (any tag)"};
+        std::vector<TString> contLabels = {"", ", contained", ", exiting"};
+        std::vector<TString> sliceLabels, sliceLabelsPlain;
+        for (int s = 0; s < nSlices; ++s) {
+            sliceLabels.push_back(Form("#pi KE at vertex %.0f#minus%.0f MeV", sliceEdges[s], sliceEdges[s + 1]));
+            sliceLabelsPlain.push_back(Form("[%3.0f, %3.0f] MeV", sliceEdges[s], sliceEdges[s + 1]));
+        }
+        sliceLabels.push_back("All incident #pi KE");
+        sliceLabelsPlain.push_back("inclusive");
+
+        // [category][tag][containment][slice] -> data histogram and MC histograms split by true particle
+        const int nCat = 3, nTag = 7, nCont = 3;
+        auto idx = [&](int cat, int tag, int cont, int slice) { return ((cat * nTag + tag) * nCont + cont) * (nSlices + 1) + slice; };
+        std::vector<TH1D*> hSliceData(nCat * nTag * nCont * (nSlices + 1), nullptr);
+        std::vector<std::vector<TH1*>> hSliceMC(hSliceData.size());
+        for (int cat = 0; cat < nCat; ++cat) for (int tag = 0; tag < nTag; ++tag) for (int cont = 0; cont < nCont; ++cont) for (int s = 0; s <= nSlices; ++s) {
+            TString base = secSelKEName(cat, tag, cont) + Form("_IncKE%d", s);
+            hSliceData[idx(cat, tag, cont, s)] = new TH1D(base + "_Data", ";Reco KE [MeV];", 40, 0, 400);
+            for (const TString& name : trueNames) hSliceMC[idx(cat, tag, cont, s)].push_back(new TH1D(base + "_MC" + name, ";Reco KE [MeV];", 40, 0, 400));
+        }
+
+        bool haveContainment[2] = {false, false};
+        TPRegexp keRegex("KEreco=([-0-9.]+) MeV");
+        TPRegexp truthRegex("true pdg=(-?\\d+) KE=([-0-9.]+) MeV");
+        auto fillSlices = [&](TFile* f, bool isMC) {
+            TTree* t = (TTree*) f->Get("SelectedEvents");
+            int category; double weight, keVertex; std::string* tracks = nullptr;
+            t->SetBranchAddress("category", &category);
+            t->SetBranchAddress("weight", &weight);
+            t->SetBranchAddress("energyAtVertex", &keVertex);
+            t->SetBranchAddress("tracks", &tracks);
+            double nOutside = 0;
+            for (Long64_t i = 0; i < t->GetEntries(); ++i) {
+                t->GetEntry(i);
+                if (category < 1 || category > 2) continue; // abs 0p: no tagged secondary near the vertex by construction
+                int slice = -1;
+                for (int s = 0; s < nSlices; ++s) if (keVertex >= sliceEdges[s] && keVertex < sliceEdges[s + 1]) slice = s;
+                if (slice < 0) { nOutside += isMC ? weight : 1.0; continue; }
+
+                TObjArray* lines = TString(tracks->c_str()).Tokenize("\n");
+                for (int j = 0; j < lines->GetEntries(); ++j) {
+                    TString line = ((TObjString*) lines->At(j))->GetString();
+                    if (!line.BeginsWith("trk ")) continue; // the stitched primary segment has no separate reco track
+                    TObjArray* m = keRegex.MatchS(line);
+                    double recoKE = (m->GetEntries() >= 2) ? ((TObjString*) m->At(1))->GetString().Atof() : -1;
+                    delete m;
+                    if (recoKE < 0) continue;
+                    int tag = line.Contains("tag=p(chi2)") ? 1 : line.Contains("tag=p(dEdx)") ? 2 : line.Contains("tag=pi(chi2)") ? 4 : line.Contains("tag=pi(dEdx)") ? 5 : -1;
+                    if (tag < 0) continue;
+                    int cont = line.Contains("contained=1") ? 1 : line.Contains("contained=0") ? 2 : -1;
+                    if (cont > 0) haveContainment[isMC] = true;
+                    int trueCat = 0;
+                    if (isMC) {
+                        TObjArray* mt = truthRegex.MatchS(line);
+                        int pdgCode = (mt->GetEntries() >= 3) ? ((TObjString*) mt->At(1))->GetString().Atoi() : 0;
+                        double ke   = (mt->GetEntries() >= 3) ? ((TObjString*) mt->At(2))->GetString().Atof() / 1000. : 0;
+                        delete mt;
+                        if (pdgCode == 2212)                               trueCat = (ke >= PROTON_ENERGY_LOWER_BOUND) ? 0 : 1;
+                        else if (std::abs(pdgCode) == 211)                 trueCat = (ke >= PION_SCATTERING_ENERGY_THRESHOLD) ? 2 : 3;
+                        else if (std::abs(pdgCode) == 13)                  trueCat = 4;
+                        else if (std::abs(pdgCode) == 11 || pdgCode == 22) trueCat = 5;
+                        else                                               trueCat = 6;
+                    }
+                    int anyTag = (tag <= 2) ? 3 : 6; // ProtonAny / PionAny
+                    for (int tg : {0, tag, anyTag}) for (int ct : {0, cont}) for (int sl : {slice, inclusive}) {
+                        if (ct < 0) continue;
+                        if (isMC) hSliceMC[idx(category, tg, ct, sl)][trueCat]->Fill(recoKE, weight);
+                        else      hSliceData[idx(category, tg, ct, sl)]->Fill(recoKE);
+                    }
+                }
+                delete lines;
+            }
+            t->ResetBranchAddresses();
+            std::cout << (isMC ? "MC" : "Data") << " selected abs Np / scatter events outside the incident KE slices: " << nOutside << std::endl;
+        };
+        std::cout << std::endl << "=== Secondary reco KE sliced by incident pion KE at the vertex ===" << std::endl;
+        fillSlices(fData.get(), false);
+        fillSlices(fMC.get(), true);
+        for (int i = 0; i < 2; ++i) if (!haveContainment[i])
+            std::cout << "  " << (i ? "MC" : "Data") << " tree has no containment information per track (classifier older than the contained= field): only the 'All' containment slices are filled" << std::endl;
+
+        // The inclusive slice must reproduce the hSelSecRecoKE histograms filled directly by the classifiers
+        for (int cat = 1; cat < 3; ++cat) for (int tag = 0; tag < nTag; ++tag) {
+            TH1D* hRef = getData(secSelKEName(cat, tag, 0));
+            double nTree = hSliceData[idx(cat, tag, 0, inclusive)]->Integral(0, -1);
+            if (hRef && std::abs(hRef->Integral(0, -1) - nTree) > 0.5)
+                std::cout << "  WARNING: " << secSelKEName(cat, tag, 0) << " from the data tree (" << nTree << ") differs from the classifier histogram (" << hRef->Integral(0, -1) << ")" << std::endl;
+        }
+
+        // Legend entries (drawn once per canvas, in the last panel)
+        std::vector<TH1*> legendHists;
+        for (size_t i = 0; i < trueNames.size(); ++i) {
+            TH1D* h = new TH1D("hSliceLegend" + trueNames[i], "", 1, 0, 1);
+            h->SetFillColorAlpha(mcColors[i], 0.85); h->SetLineColor(kBlack); h->SetLineWidth(1);
+            legendHists.push_back(h);
+        }
+        TH1D* hLegendData = new TH1D("hSliceLegendData", "", 1, 0, 1);
+        hLegendData->SetMarkerStyle(20); hLegendData->SetMarkerSize(0.9); hLegendData->SetLineColor(kBlack);
+
+        const int nCols = 3, nRows = 2;
+        const double titleFrac = 0.045, panelTextSize = 0.062;
+        std::cout << "Figures: " << sliceDir << std::endl;
+        for (int cat = 1; cat < 3; ++cat) for (int tag = 0; tag < nTag; ++tag) for (int cont = 0; cont < nCont; ++cont) {
+            if (cat == 1 && tag == 3) continue; // abs Np: every secondary is proton-tagged, so p (any tag) = all secondaries
+            double nDataAll = hSliceData[idx(cat, tag, cont, inclusive)]->Integral();
+            TString name = secSelKEName(cat, tag, cont); name.ReplaceAll("hSelSecRecoKE_", "");
+            if (nDataAll < SLICE_MIN_DATA) {
+                if (nDataAll > 0 || cont == 0) std::cout << Form("  %-28s %4.0f data tracks, too few: not drawn", name.Data(), nDataAll) << std::endl;
+                continue;
+            }
+            TString title = Form("Selected %s: %s%s", catTitles[cat].Data(), tagLabels[tag].Data(), contLabels[cont].Data());
+
+            for (bool shape : {false, true}) {
+                std::vector<TObject*> keep;
+                TCanvas* c = new TCanvas("c_slices_" + name + (shape ? "_Shape" : ""), "", 2100, 1450);
+                c->SetTicks(1, 1);
+
+                TPad* pTitle = new TPad("pTitle_" + name, "", 0, 1 - titleFrac, 1, 1);
+                pTitle->Draw(); pTitle->cd();
+                TLatex* canvasTitle = new TLatex(0.5, 0.5, title + (shape ? " (MC area normalized to data in each panel)" : " (MC normalized to events)"));
+                canvasTitle->SetNDC(); canvasTitle->SetTextFont(FontStyle); canvasTitle->SetTextSize(0.6); canvasTitle->SetTextAlign(22);
+                canvasTitle->Draw();
+                keep.push_back(canvasTitle);
+
+                std::vector<TString> tableLines;
+                for (int panel = 0; panel <= nSlices; ++panel) {
+                    int s = (panel == 0) ? inclusive : panel - 1; // inclusive first, then the incident KE bins in order
+                    int col = panel % nCols, row = panel / nCols;
+                    c->cd();
+                    TPad* pad = new TPad(Form("pPanel_%s_%d", name.Data(), panel), "", col / (double) nCols, (1 - titleFrac) * (1 - (row + 1) / (double) nRows), (col + 1) / (double) nCols, (1 - titleFrac) * (1 - row / (double) nRows));
+                    pad->Draw();
+
+                    TH1D* hD = hSliceData[idx(cat, tag, cont, s)];
+                    double nData = hD->Integral(), nMC = 0;
+                    for (TH1* h : hSliceMC[idx(cat, tag, cont, s)]) nMC += h->Integral();
+                    double nMCScaled = scale * nMC;
+                    // Bin width adapts to the data statistics in the panel: 40 MeV above 300 tracks, 80 MeV above 40, else 100 MeV
+                    int rebin = nData >= 300 ? rebinKE : nData >= 40 ? 2 * rebinKE : 10;
+                    TH1* hDataPanel = rebinned(hD, rebin);
+                    std::vector<TH1*> mcPanel;
+                    double mcScale = (shape && nData > 0 && nMC > 0) ? nData / nMC : scale;
+                    for (TH1* h : hSliceMC[idx(cat, tag, cont, s)]) { TH1* r = rebinned(h, rebin); r->Scale(mcScale); mcPanel.push_back(r); keep.push_back(r); }
+                    keep.push_back(hDataPanel);
+
+                    std::vector<TString> textLines = {Form("Data: %.0f tracks", nData)};
+                    if (shape) textLines.push_back(nData > 0 ? Form("MC: %.1f tracks scaled to data", nMCScaled) : "MC: no data, normalized to events");
+                    else       textLines.push_back(Form("MC: %.1f tracks (data/MC = %.2f)", nMCScaled, nMCScaled > 0 ? nData / nMCScaled : 0.0));
+                    DrawDataVsMCContribOnPad(
+                        pad, hDataPanel, mcPanel, mcColors, sliceLabels[s], textLines,
+                        "Reco calorimetric KE [MeV]", "Tracks", FontStyle, panelTextSize, keep
+                    );
+                    if (s != inclusive) tableLines.push_back(Form("%s: %.0f / %.1f = %.2f", sliceLabelsPlain[s].Data(), nData, nMCScaled, nMCScaled > 0 ? nData / nMCScaled : 0.0));
+                    if (!shape) std::cout << Form("  %-28s %-14s data %5.0f   MC %7.1f   data/MC %5.2f", name.Data(), sliceLabelsPlain[s].Data(), nData, nMCScaled, nMCScaled > 0 ? nData / nMCScaled : 0.0) << std::endl;
+                }
+
+                // Legend and per-slice summary in the last panel
+                c->cd();
+                int panel = nSlices + 1, col = panel % nCols, row = panel / nCols;
+                TPad* pLeg = new TPad("pLegend_" + name, "", col / (double) nCols, (1 - titleFrac) * (1 - (row + 1) / (double) nRows), (col + 1) / (double) nCols, (1 - titleFrac) * (1 - row / (double) nRows));
+                pLeg->Draw(); pLeg->cd();
+                TLegend* leg = new TLegend(0.08, 0.50, 0.95, 0.95);
+                leg->SetBorderSize(0); leg->SetFillStyle(0);
+                leg->SetTextFont(FontStyle); leg->SetTextSize(panelTextSize * 0.85);
+                leg->AddEntry(hLegendData, "Data", "p");
+                for (size_t i = 0; i < legendHists.size(); ++i) leg->AddEntry(legendHists[i], trueLabels[i], "f");
+                leg->Draw();
+                TLatex* tableTitle = new TLatex(0.08, 0.42, "Data / MC per incident #pi KE bin (normalized to events):");
+                tableTitle->SetNDC(); tableTitle->SetTextFont(FontStyle); tableTitle->SetTextSize(panelTextSize * 0.72); tableTitle->SetTextAlign(13);
+                tableTitle->Draw();
+                keep.push_back(leg); keep.push_back(tableTitle);
+                for (size_t i = 0; i < tableLines.size(); ++i) {
+                    TLatex* txt = new TLatex(0.12, 0.34 - 0.07 * i, tableLines[i]);
+                    txt->SetNDC(); txt->SetTextFont(FontStyle); txt->SetTextSize(panelTextSize * 0.85); txt->SetTextAlign(13);
+                    txt->Draw();
+                    keep.push_back(txt);
+                }
+
+                c->Update();
+                c->Print(sliceDir + name + "_vsIncidentKE" + (shape ? "_Shape" : "") + ".png");
+                for (TObject* o : keep) delete o; // drawn objects first (they remove themselves from the pads), then the canvas with its pads
+                delete c;
+            }
+        }
     }
 
     // Angle of secondaries near the vertex, separately for events selected as scatter and as abs Np.
@@ -548,6 +934,103 @@ void SecondaryStudiesPlots(
         leg->Draw();
         c->SaveAs(SaveDir + "DEDXvsResRProfile.png");
         delete c;
+    }
+
+    ////////////////////////////////////////////////////////////////////////
+    // Coarse-binned dE/dx vs residual range: data / MC shape comparison   //
+    ////////////////////////////////////////////////////////////////////////
+    // The fine (0.5 cm x 0.5 MeV/cm) maps are dominated by data statistics; here both samples are rebinned to
+    // DEDX_RR_REBIN_X x DEDX_RR_REBIN_Y bins, normalized, and drawn side by side on the same z scale:
+    //   - area normalized (fraction of all hits per bin)
+    //   - column normalized (each residual-range column sums to 1, i.e. the dE/dx shape at that range)
+    // plus 1D dE/dx distributions in residual-range slices, data vs MC split by true species (area normalized).
+    TH2D* hDataDEDX = (TH2D*) fData->Get("hSecDEDXvsResR");
+    if (hDataDEDX && hMCAll) {
+        const int DEDX_RR_REBIN_X = 4, DEDX_RR_REBIN_Y = 2; // 0.5 cm -> 2 cm in r.r., 0.5 -> 1 MeV/cm in dE/dx
+
+        auto coarse = [&](TH2D* h, const TString& name, bool columnNorm) {
+            TH2D* r = (TH2D*) h->Clone(name);
+            r->Rebin2D(DEDX_RR_REBIN_X, DEDX_RR_REBIN_Y);
+            if (columnNorm) {
+                for (int bx = 1; bx <= r->GetNbinsX(); ++bx) {
+                    double col = 0;
+                    for (int by = 1; by <= r->GetNbinsY(); ++by) col += r->GetBinContent(bx, by);
+                    if (col <= 0) continue;
+                    for (int by = 1; by <= r->GetNbinsY(); ++by) {
+                        r->SetBinContent(bx, by, r->GetBinContent(bx, by) / col);
+                        r->SetBinError(bx, by, r->GetBinError(bx, by) / col);
+                    }
+                }
+            } else if (r->Integral() > 0) {
+                r->Scale(1.0 / r->Integral());
+            }
+            return r;
+        };
+
+        for (bool columnNorm : {false, true}) {
+            TString suffix = columnNorm ? "ColumnNorm" : "AreaNorm";
+            TH2D* hD = coarse(hDataDEDX, "hDEDXCoarseData" + suffix, columnNorm);
+            TH2D* hM = coarse(hMCAll,    "hDEDXCoarseMC" + suffix,   columnNorm);
+            double zmax = std::max(hD->GetMaximum(), hM->GetMaximum());
+            double zmin = zmax * 1e-3;
+
+            TCanvas* c = new TCanvas("cdedxcoarse" + suffix, "", 2400, 1000);
+            c->Divide(2, 1);
+            std::vector<std::pair<TH2D*, TString>> panels = {{hD, "Data"}, {hM, "MC (all secondaries)"}};
+            for (size_t i = 0; i < panels.size(); ++i) {
+                c->cd(i + 1);
+                gPad->SetLeftMargin(0.13); gPad->SetRightMargin(0.16); gPad->SetBottomMargin(0.13); gPad->SetLogz();
+                TH2D* h = panels[i].first;
+                h->SetTitle(Form("Secondaries near vertex, %s, %s (%.0f cm x %.0f MeV/cm bins)", panels[i].second.Data(),
+                    columnNorm ? "column normalized" : "area normalized", hD->GetXaxis()->GetBinWidth(1), hD->GetYaxis()->GetBinWidth(1)));
+                h->GetZaxis()->SetTitle(columnNorm ? "Fraction of hits at this residual range" : "Fraction of all hits");
+                for (TAxis* ax : {h->GetXaxis(), h->GetYaxis(), h->GetZaxis()}) {
+                    ax->SetTitleFont(FontStyle); ax->SetLabelFont(FontStyle);
+                    ax->SetTitleSize(TextSize * 0.9); ax->SetLabelSize(TextSize * 0.8);
+                }
+                h->GetXaxis()->CenterTitle(); h->GetYaxis()->CenterTitle();
+                h->GetZaxis()->SetTitleOffset(1.1);
+                h->SetMinimum(zmin); h->SetMaximum(zmax);
+                h->Draw("COLZ");
+                gProton->Draw("L SAME");
+                gPion->Draw("L SAME");
+                if (i == 0) {
+                    TLegend* leg = new TLegend(0.50, 0.75, 0.82, 0.88);
+                    leg->SetTextFont(FontStyle); leg->SetTextSize(TextSize * 0.7);
+                    leg->AddEntry(gProton, "Proton template", "l");
+                    leg->AddEntry(gPion, "Pion template", "l");
+                    leg->Draw();
+                }
+            }
+            c->SaveAs(SaveDir + "DEDXvsResR_Coarse_" + suffix + ".png");
+            delete c;
+        }
+
+        // dE/dx in residual-range slices, data vs MC by true species
+        std::vector<int> speciesColors = {colOrange, colBlue, colGreen, TColor::GetColor(200, 185, 0), TColor::GetColor(204, 121, 167)};
+        std::vector<std::pair<double, double>> rrSlices = {{0, 2}, {2, 5}, {5, 10}, {10, 20}, {20, 30}};
+        const int DEDX_SLICE_REBIN = 2; // 0.5 -> 1 MeV/cm
+        for (const auto& slice : rrSlices) {
+            int b1 = hDataDEDX->GetXaxis()->FindBin(slice.first + 1e-6), b2 = hDataDEDX->GetXaxis()->FindBin(slice.second - 1e-6);
+            TString tag = Form("rr%.0fto%.0f", slice.first, slice.second);
+            TH1D* hD = hDataDEDX->ProjectionY("hDEDXSliceData" + tag, b1, b2);
+            hD->Rebin(DEDX_SLICE_REBIN);
+            std::vector<TH1*> hMs; double mcTotal = 0;
+            for (size_t i = 0; i < speciesNames.size(); ++i) {
+                TH2D* h2 = (TH2D*) fMC->Get("hSecDEDXvsResR" + speciesNames[i]);
+                TH1D* h = h2 ? h2->ProjectionY("hDEDXSliceMC" + speciesNames[i] + tag, b1, b2) : new TH1D("hDEDXSliceMC" + speciesNames[i] + tag, "", hD->GetNbinsX() * DEDX_SLICE_REBIN, 0, 30);
+                h->Rebin(DEDX_SLICE_REBIN);
+                mcTotal += h->Integral();
+                hMs.push_back(h);
+            }
+            if (mcTotal > 0) for (TH1* h : hMs) h->Scale(hD->Integral() / mcTotal);
+            PrintDataVsMCContribPlot(
+                SaveDir, "DEDXSlice_" + tag, hD, hMs, speciesLabels, speciesColors,
+                Form("Secondaries near vertex, %.0f < residual range < %.0f cm (area normalized)", slice.first, slice.second),
+                "dE/dx [MeV/cm]", "Hits", FontStyle, TextSize, true, nullptr, true
+            );
+            std::cout << Form("dE/dx slice %-8s  data hits %6.0f   MC hits %8.1f", tag.Data(), hD->Integral(), mcTotal) << std::endl;
+        }
     }
 
     TH1* hMCNumProtons = (TH1*) getMC("hSecNumProtonTagged")->Clone("hMCNumProtonsScaled");

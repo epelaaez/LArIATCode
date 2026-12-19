@@ -8,6 +8,7 @@
 #include "TMarker.h"
 #include "TEllipse.h"
 #include "TLine.h"
+#include "TArrow.h"
 #include "TLegend.h"
 #include "TRandom3.h"
 #include "TSystem.h"
@@ -21,27 +22,40 @@
 
 #include "Helpers.cc"
 
-// Hit-level event displays (wire vs drift coordinate) for events saved in the SelectedEvents
-// tree by RecoClassify3Cat.cc / DataClassify.cc. Uses the same coordinates as the hit cluster cut:
+// Hit-level event displays (wire vs drift coordinate) for events saved in the SelectedEvents tree (Stage = 0) or in the
+// RejectedEvents tree (Stage = 1..NUM_REJECTION_STAGES, events rejected at that selection step; see REJECTION_STAGE_NAMES
+// in Helpers.h) by RecoClassify3Cat.cc / DataClassify.cc. Uses the same coordinates as the hit cluster cut:
 // W = channel * 0.4 cm (induction), (channel - 240) * 0.4 cm (collection); X = driftT * 0.128 us * 0.14732 cm/us.
 //
 // Hit views:
 //   Reco column:  raw-display-style charge map: each hit is drawn as a Gaussian pulse (width hit_rms) on its wire,
 //                 colored by amplitude relative to the median primary-track hit in that plane (blue = no charge -> red =
 //                 CHARGE_MAX x median). Reco tracks are lines connecting their hits: black = WC-matched primary up to the
-//                 vertex, purple = primary past the vertex when the primary was stitched (that segment is PID'd as a
-//                 secondary), white = other tracks. Tracks with an endpoint within VERTEX_RADIUS of the vertex are labeled
-//                 with their PID tag.
+//                 vertex, dashed magenta = primary past the vertex when the primary was stitched (that segment is PID'd as
+//                 a secondary), magenta = other (secondary) tracks. Tracks with an endpoint within VERTEX_RADIUS of the
+//                 vertex are labeled with their PID tag.
 //   Truth column: (MC only) colored by the true particle that deposited the hit.
-// The dashed circle is the VERTEX_RADIUS sphere around the vertex (a sphere projects to a circle of the same radius).
+// The reco vertex is a violet cross, the true vertex (MC) a violet x; both are labeled. The dashed circle is the
+// VERTEX_RADIUS sphere around the reco vertex (a sphere projects to a circle of the same radius).
+// The long-dashed box (white on the charge map, gray on the truth view) is the fiducial (reduced) volume, drawn only where
+// its edges fall inside the window. Its drift edges are exact; its wire-coordinate edges are the z faces at the reco
+// vertex's y (the wire coordinate mixes y and z, so the y faces cannot be drawn in these views).
+// A vertex outside the zoom window is shown as an arrow at the window edge pointing toward it.
 // Right column: collection-plane dE/dx vs residual range (primary + tracks near the vertex, with templates),
 //               and dE/dx along the primary vs z with the vertex marked.
 //
-// Category: 0 = abs 0p, 1 = abs Np, 2 = scatter. Background (MC only): true category, -99 = any.
+// Category: 0 = abs 0p, 1 = abs Np, 2 = scatter (ignored when Stage > 0). Background (MC only): true category, -99 = any.
+// Output goes to OutDir/<Sample>_<category>/ for selected events and OutDir/<Sample>_rejected<Stage>_<stage name>/ otherwise.
+//
+// Blind mode (Blind = true), for hand scanning without truth bias: everything is as above (same category / rejection-stage
+// selection, reco category, PID tags) except that no MC truth is shown: no truth column, no true vertex, no true category /
+// daughters, no true pdg / KE in the track lines. Output goes to OutDir/<tag>_blind/ (e.g. MC_absNp_blind/), where the
+// event list with the truth (answer key) is KEY.txt instead of events.txt. Background is ignored.
+//   root -l -b -q 'EventDisplay.cc("MC", 1, 0, 50, -99, 1, "<OutDir>", 25.0, true)'
 
 namespace {
-    const int kMaxHitsED  = 20000;
-    const int kMaxG4ED    = 5000;
+    const int kMaxHitsED  = kMaxHits;      // same limits as the classifiers; busy (pile-up) events exceed 5000 G4 particles
+    const int kMaxG4ED    = kMaxPrimaries;
 
     const double SAMPLING  = 0.128;
     const double DRIFT_VEL = 0.14732;
@@ -85,7 +99,11 @@ namespace {
         };
         return cols[idx % 8];
     }
-    const int kStitchColor = TColor::GetColor(140, 60, 200);
+    const int kSecondaryColor = kMagenta;      // other (secondary) reco tracks; the stitched primary segment uses it dashed
+    const int kVertexColor    = TColor::GetColor(160, 70, 255);   // violet: reco / true vertex markers and labels (distinct from the magenta tracks)
+    const int kRadiusColor    = TColor::GetColor(200, 150, 255);  // light violet: vertex-radius circle
+    const int kRecoVtxMarker  = 34;            // bold cross
+    const int kTrueVtxMarker  = 5;             // x
 
     int truthColor(int pdgCode, bool isPrimary) {
         if (isPrimary)                                return kBlack;
@@ -106,16 +124,21 @@ namespace {
 void EventDisplay(
     TString Sample   = "MC",
     int Category     = 1,
+    int Stage        = 0,
     int NEvents      = 50,
     int Background   = -99,
     int Seed         = 1,
     TString OutDir   = "/exp/lariat/app/users/epelaez/analysis_matt/figs/SecondaryStudies/Displays/",
-    double HalfW     = 25.0
+    double HalfW     = 25.0,
+    bool Blind       = false
 ) {
     gStyle->SetOptStat(0);
     chargePalette();
     TH1::AddDirectory(false);
     bool isMC = (Sample == "MC");
+    bool showTruth = isMC && !Blind;
+    if (Blind && Background != -99) { std::cerr << "Blind mode: ignoring the Background filter (it would reveal the truth)" << std::endl; Background = -99; }
+    if (Stage == 0 && (Category < 0 || Category > 2)) { std::cerr << "Category must be 0..2" << std::endl; return; }
 
     TGraph* gProton = new TGraph(); initializeProtonPoints(gProton);
     TGraph* gPion   = new TGraph(); initializePionPoints(gPion);
@@ -124,12 +147,15 @@ void EventDisplay(
 
     TString selPath = isMC ? "/exp/lariat/app/users/epelaez/analysis_matt/files/SecondaryStudies_MC.root"
                            : "/exp/lariat/app/users/epelaez/analysis_matt/files/SecondaryStudies_Data.root";
+    if (Stage < 0 || Stage > NUM_REJECTION_STAGES) { std::cerr << "Stage must be 0 (selected) or 1.." << NUM_REJECTION_STAGES << std::endl; return; }
     std::unique_ptr<TFile> fSel(TFile::Open(selPath, "READ"));
-    TTree* tSel = (TTree*) fSel->Get("SelectedEvents");
+    TTree* tSel = (TTree*) fSel->Get(Stage > 0 ? "RejectedEvents" : "SelectedEvents");
+    if (!tSel) { std::cerr << "No " << (Stage > 0 ? "RejectedEvents" : "SelectedEvents") << " tree in " << selPath << " (rerun the classifier)" << std::endl; return; }
 
-    int category, run, subrun, event, background, stitched = 0; Long64_t entry;
-    double vertexX, vertexY, vertexZ, energyAtVertex;
+    int category, run, subrun, event, background, stitched = 0, stage = 0; Long64_t entry;
+    double vertexX, vertexY, vertexZ, energyAtVertex, trueVertexX = -999, trueVertexY = -999, trueVertexZ = -999;
     std::string* file = nullptr; std::string* tracks = nullptr;
+    bool hasTrueVertex = isMC && tSel->GetBranch("trueVertexX");
     tSel->SetBranchAddress("category", &category);
     tSel->SetBranchAddress("file", &file);
     tSel->SetBranchAddress("entry", &entry);
@@ -143,12 +169,18 @@ void EventDisplay(
     tSel->SetBranchAddress("energyAtVertex", &energyAtVertex);
     tSel->SetBranchAddress("tracks", &tracks);
     if (tSel->GetBranch("stitched")) tSel->SetBranchAddress("stitched", &stitched);
+    if (tSel->GetBranch("stage"))    tSel->SetBranchAddress("stage", &stage);
+    if (hasTrueVertex) {
+        tSel->SetBranchAddress("trueVertexX", &trueVertexX);
+        tSel->SetBranchAddress("trueVertexY", &trueVertexY);
+        tSel->SetBranchAddress("trueVertexZ", &trueVertexZ);
+    }
 
     // Candidate events, then a reproducible random subset
     std::vector<Long64_t> candidates;
     for (Long64_t i = 0; i < tSel->GetEntries(); ++i) {
         tSel->GetEntry(i);
-        if (category != Category) continue;
+        if (Stage > 0 ? (stage != Stage) : (category != Category)) continue;
         if (isMC && Background != -99 && background != Background) continue;
         candidates.push_back(i);
     }
@@ -157,11 +189,20 @@ void EventDisplay(
     if ((int) candidates.size() > NEvents) candidates.resize(NEvents);
     std::cout << "Selected " << candidates.size() << " events to display" << std::endl;
 
-    TString tag = Form("%s_%s", Sample.Data(), kCategoryNames[Category]);
+    TString tag = Stage > 0 ? Form("%s_rejected%d_%s", Sample.Data(), Stage, REJECTION_STAGE_NAMES[Stage])
+                            : Form("%s_%s", Sample.Data(), kCategoryNames[Category]);
     if (isMC && Background != -99) tag += Form("_bg%d", Background);
+    if (Blind) tag += "_blind";
     TString dir = OutDir + tag + "/";
     gSystem->mkdir(dir, true);
-    std::ofstream log((dir + "events.txt").Data());
+    // Remove displays from a previous run so the directory matches events.txt (the event subset changes when the trees are regenerated)
+    if (void* dh = gSystem->OpenDirectory(dir)) {
+        while (const char* entryName = gSystem->GetDirEntry(dh)) if (TString(entryName).EndsWith(".png")) gSystem->Unlink(dir + entryName);
+        gSystem->FreeDirectory(dh);
+    }
+    // Blind mode: the event list with the truth (answer key) is KEY.txt instead of events.txt
+    TString logPath = dir + (Blind ? "KEY.txt" : "events.txt");
+    std::ofstream log(logPath.Data());
 
     // Anatree branches
     static int   nhits, hit_plane[kMaxHitsED], hit_channel[kMaxHitsED], hit_trkid[kMaxHitsED], hit_g4id[kMaxHitsED];
@@ -231,10 +272,14 @@ void EventDisplay(
         //   W = -/+ 0.5 y + 0.866 z + c_plane ;  X = x + offset (MC drift-time offset of 0.96 cm)
         const double wOffset[2] = {8.420, 9.264};
         const double xOffset    = isMC ? 0.96 : 0.0;
-        double vtxW[2], vtxX[2], best[2] = {1e9, 1e9};
+        double vtxW[2], vtxX[2], trueVtxW[2], trueVtxX[2], best[2] = {1e9, 1e9};
+        bool haveTrueVertex = hasTrueVertex && trueVertexX > -900;   // for the text / answer key
+        bool drawTrueVertex = haveTrueVertex && !Blind;
         for (int pl = 0; pl < 2; ++pl) {
-            vtxW[pl] = (pl == 0 ? -0.5 : 0.5) * vertexY + 0.8660 * vertexZ + wOffset[pl];
-            vtxX[pl] = vertexX + xOffset;
+            vtxW[pl]     = (pl == 0 ? -0.5 : 0.5) * vertexY + 0.8660 * vertexZ + wOffset[pl];
+            vtxX[pl]     = vertexX + xOffset;
+            trueVtxW[pl] = (pl == 0 ? -0.5 : 0.5) * trueVertexY + 0.8660 * trueVertexZ + wOffset[pl];
+            trueVtxX[pl] = trueVertexX + xOffset;
         }
         // Hit pulse amplitude (Gaussian peak with integral = charge), and its median over primary-track hits per plane
         auto hitAmp = [&](int i) { return hit_charge[i] / (std::sqrt(2 * M_PI) * std::max(1.0f, hit_rms[i])); };
@@ -260,9 +305,9 @@ void EventDisplay(
         }
 
         // Canvas layout: hit views (1 or 2 columns) + calorimetry column; text at the bottom
-        int nViewCols = isMC ? 2 : 1;
-        double viewFrac = isMC ? 0.70 : 0.62;
-        int canvasW = isMC ? 2600 : 2000, canvasH = 2000;
+        int nViewCols = showTruth ? 2 : 1;
+        double viewFrac = showTruth ? 0.70 : 0.62;
+        int canvasW = showTruth ? 2600 : 2000, canvasH = 2000;
         TCanvas* c = new TCanvas("c", "", canvasW, canvasH);
         const double textH = 0.22, rowH = (1 - textH) / 2;
         std::vector<TObject*> keep;
@@ -303,7 +348,7 @@ void EventDisplay(
                 // Vertex radius
                 if (vtxW[pl] > -900) {
                     TEllipse* circ = new TEllipse(vtxW[pl], vtxX[pl], VERTEX_RADIUS, VERTEX_RADIUS);
-                    circ->SetFillStyle(0); circ->SetLineStyle(2); circ->SetLineColor(kRed - 7); circ->SetLineWidth(2);
+                    circ->SetFillStyle(0); circ->SetLineStyle(2); circ->SetLineColor(kRadiusColor); circ->SetLineWidth(2);
                     circ->Draw();
                     keep.push_back(circ);
                 }
@@ -357,7 +402,8 @@ void EventDisplay(
                                 TGraph* seg = new TGraph();
                                 if (!segs.empty()) { int j = hits[k - 1].second; seg->SetPoint(0, hitW(hit_channel[j]), hitXcm(hit_driftT[j])); }
                                 segState = state;
-                                seg->SetLineColor(trk == primaryTrk ? (state ? kStitchColor : kBlack) : kWhite);
+                                seg->SetLineColor(trk == primaryTrk ? (state ? kSecondaryColor : kBlack) : kSecondaryColor);
+                                seg->SetLineStyle(state ? 2 : 1);
                                 seg->SetLineWidth(3);
                                 segs.push_back(seg);
                             }
@@ -387,12 +433,64 @@ void EventDisplay(
                     }
                 }
 
-                // Vertex marker (explained in the legend)
-                TMarker* vtxMarker = new TMarker(vtxW[pl], vtxX[pl], 34);
-                vtxMarker->SetMarkerColor(kRed); vtxMarker->SetMarkerSize(1.4);
-                if (vtxW[pl] > -900) vtxMarker->Draw();
-                keep.push_back(vtxMarker);
-                TLine* radiusLine = new TLine(); radiusLine->SetLineStyle(2); radiusLine->SetLineColor(kRed - 7); radiusLine->SetLineWidth(2);
+                // Fiducial (reduced) volume outline, clipped to the window. Drift edges are x = RminX / RmaxX; the wire
+                // coordinate mixes y and z, so the z faces (RminZ / RmaxZ) are drawn at the reco vertex's y.
+                TLine* fvLegLine = nullptr;
+                {
+                    double yRef = (vertexY > -900) ? vertexY : 0.0;
+                    double fvW[2] = {(pl == 0 ? -0.5 : 0.5) * yRef + 0.8660 * RminZ + wOffset[pl],
+                                     (pl == 0 ? -0.5 : 0.5) * yRef + 0.8660 * RmaxZ + wOffset[pl]};
+                    double fvX[2] = {RminX + xOffset, RmaxX + xOffset};
+                    double wLo = cw - HalfW, wHi = cw + HalfW, xLo = cx - halfX, xHi = cx + halfX;
+                    int fvColor = (col == 0) ? kWhite : kGray + 2;
+                    auto fvLine = [&](double a1, double b1, double a2, double b2) {
+                        TLine* l = new TLine(a1, b1, a2, b2);
+                        l->SetLineColor(fvColor); l->SetLineStyle(7); l->SetLineWidth(3);
+                        l->Draw(); keep.push_back(l);
+                        fvLegLine = l;
+                    };
+                    for (double w : fvW) {   // z faces
+                        double b1 = std::max(fvX[0], xLo), b2 = std::min(fvX[1], xHi);
+                        if (w > wLo && w < wHi && b2 > b1) fvLine(w, b1, w, b2);
+                    }
+                    for (double x : fvX) {   // drift (x) faces
+                        double a1 = std::max(fvW[0], wLo), a2 = std::min(fvW[1], wHi);
+                        if (x > xLo && x < xHi && a2 > a1) fvLine(a1, x, a2, x);
+                    }
+                }
+
+                // Reco and true vertex markers, each with a label (also explained in the legend)
+                auto drawVertex = [&](double w, double x, int style, const char* label, bool labelBelow) {
+                    TMarker* mk = new TMarker(w, x, style);
+                    mk->SetMarkerColor(kVertexColor); mk->SetMarkerSize(style == kTrueVtxMarker ? 2.2 : 1.8);
+                    keep.push_back(mk);
+                    if (w < -900) return (TMarker*) nullptr;
+                    if (std::abs(w - cw) > HalfW || std::abs(x - cx) > halfX) {
+                        // Outside the window: an arrow at the window edge pointing toward it, labeled with its projected
+                        // distance from the window center (no marker, no legend entry)
+                        double dw = w - cw, dx = x - cx;
+                        double t = 0.93 / std::max(std::abs(dw) / HalfW, std::abs(dx) / halfX); // window-edge crossing
+                        double tipW = cw + t * dw, tipX = cx + t * dx;
+                        double len = 0.12 / std::hypot(dw / HalfW, dx / halfX);                 // fixed on-screen length
+                        TArrow* a = new TArrow(tipW - len * dw, tipX - len * dx, tipW, tipX, 0.02, "|>");
+                        a->SetLineColor(kVertexColor); a->SetFillColor(kVertexColor); a->SetLineWidth(3);
+                        a->Draw(); keep.push_back(a);
+                        double back = std::max(len + 0.06, 0.18);
+                        TLatex* l = new TLatex(tipW - back * dw, tipX - back * dx - 0.06 * halfX * (labelBelow ? 1 : -1),
+                                               Form("%s off view (%.0f cm)", label, std::hypot(dw, dx)));
+                        l->SetTextAlign(22); l->SetTextSize(0.035); l->SetTextFont(62); l->SetTextColor(kVertexColor);
+                        l->Draw(); keep.push_back(l);
+                        return (TMarker*) nullptr;
+                    }
+                    mk->Draw();
+                    TLatex* l = new TLatex(w + 0.02 * HalfW, x + (labelBelow ? -0.05 : 0.03) * halfX, label);
+                    l->SetTextAlign(labelBelow ? 13 : 11); l->SetTextSize(0.035); l->SetTextFont(62); l->SetTextColor(kVertexColor);
+                    l->Draw(); keep.push_back(l);
+                    return mk;
+                };
+                TMarker* vtxMarker     = drawVertex(vtxW[pl], vtxX[pl], kRecoVtxMarker, "reco vtx", false);
+                TMarker* trueVtxMarker = drawTrueVertex ? drawVertex(trueVtxW[pl], trueVtxX[pl], kTrueVtxMarker, "true vtx", true) : nullptr;
+                TLine* radiusLine = new TLine(); radiusLine->SetLineStyle(2); radiusLine->SetLineColor(kRadiusColor); radiusLine->SetLineWidth(2);
                 keep.push_back(radiusLine);
 
                 if (col == 0) {
@@ -412,7 +510,7 @@ void EventDisplay(
                         bool near = isNear(trk);
                         TString pid = nearTags.count(trk) ? nearTags[trk] : TString("?");
                         pid = pid.BeginsWith("pi") ? "#pi" : (pid.BeginsWith("p") ? "p" : pid);
-                        TString lab = near ? Form("%d:%s", trk, pid.Data()) : Form("%d", trk);
+                        TString lab = (near && pid != "?") ? Form("%d:%s", trk, pid.Data()) : Form("%d", trk); // no PID before the secondary-PID step
                         TLatex* l = new TLatex(pos.first, pos.second, lab);
                         l->SetTextAlign(pos.first > cw + 0.2 * HalfW ? 32 : 12);
                         l->SetTextSize(near ? 0.04 : 0.03); l->SetTextColor(near ? kWhite : kGray); l->SetTextFont(near ? 62 : 42);
@@ -420,22 +518,25 @@ void EventDisplay(
                     }
 
                     // Transparent legend, white text on the charge map
-                    TLegend* leg = new TLegend(0.10, stitched > 0 ? 0.62 : 0.66, 0.36, 0.905);
+                    int nLegEntries = 4 + (stitched > 0) + (vtxMarker ? 1 : 0) + (trueVtxMarker ? 1 : 0) + (fvLegLine ? 1 : 0);
+                    TLegend* leg = new TLegend(0.10, 0.905 - 0.04 * nLegEntries, 0.36, 0.905);
                     leg->SetTextSize(0.03); leg->SetFillStyle(0); leg->SetBorderSize(0); leg->SetTextColor(kWhite);
                     TLine* lp = new TLine(); lp->SetLineColor(kBlack); lp->SetLineWidth(3);
                     leg->AddEntry(lp, "Primary (to vertex)", "l"); keep.push_back(lp);
                     if (stitched > 0) {
-                        TLine* ls = new TLine(); ls->SetLineColor(kStitchColor); ls->SetLineWidth(3);
+                        TLine* ls = new TLine(); ls->SetLineColor(kSecondaryColor); ls->SetLineWidth(3); ls->SetLineStyle(2);
                         leg->AddEntry(ls, "Primary past vertex (stitched)", "l"); keep.push_back(ls);
                     }
-                    TLine* lo = new TLine(); lo->SetLineColor(kWhite); lo->SetLineWidth(3);
-                    leg->AddEntry(lo, "Other reco tracks", "l"); keep.push_back(lo);
-                    leg->AddEntry(vtxMarker, "Vertex", "p");
+                    TLine* lo = new TLine(); lo->SetLineColor(kSecondaryColor); lo->SetLineWidth(3);
+                    leg->AddEntry(lo, "Secondary (other) reco tracks", "l"); keep.push_back(lo);
+                    if (vtxMarker)     leg->AddEntry(vtxMarker, "Reco vertex", "p");
+                    if (trueVtxMarker) leg->AddEntry(trueVtxMarker, "True vertex", "p");
                     leg->AddEntry(radiusLine, Form("%.0f cm vertex radius", VERTEX_RADIUS), "l");
+                    if (fvLegLine) leg->AddEntry(fvLegLine, "Fiducial volume (at vertex y)", "l");
                     leg->AddEntry((TObject*) nullptr, "n:#pi / n:p = track n + PID", "");
                     leg->Draw(); keep.push_back(leg);
                 } else {
-                    TLegend* leg = new TLegend(0.86, 0.66, 0.975, 0.905);
+                    TLegend* leg = new TLegend(0.80, 0.62 - (trueVtxMarker ? 0.04 : 0) - (fvLegLine ? 0.04 : 0), 0.975, 0.905);
                     leg->SetTextSize(0.032); leg->SetFillStyle(0); leg->SetBorderSize(0);
                     std::vector<std::pair<TString, int>> entries = {
                         {"Primary", kBlack}, {"p", truthColor(2212, false)}, {"#pi^{#pm}", truthColor(211, false)},
@@ -445,6 +546,9 @@ void EventDisplay(
                         TMarker* mk = new TMarker(0, 0, 20); mk->SetMarkerColor(colr); mk->SetMarkerSize(1.2);
                         leg->AddEntry(mk, lab, "p"); keep.push_back(mk);
                     }
+                    if (vtxMarker)     leg->AddEntry(vtxMarker, "Reco vertex", "p");
+                    if (trueVtxMarker) leg->AddEntry(trueVtxMarker, "True vertex", "p");
+                    if (fvLegLine)     leg->AddEntry(fvLegLine, "Fiducial vol.", "l");
                     leg->Draw(); keep.push_back(leg);
                 }
             }
@@ -499,43 +603,79 @@ void EventDisplay(
                     g->SetPoint(g->GetN(), pos[2], std::min(trkdedx[primaryTrk][1][iPt], 29.5f));
                 }
                 gBefore->SetMarkerStyle(20); gBefore->SetMarkerColor(kBlack); gBefore->SetMarkerSize(1.1);
-                gAfter->SetMarkerStyle(20); gAfter->SetMarkerColor(kStitchColor); gAfter->SetMarkerSize(1.1);
+                gAfter->SetMarkerStyle(24); gAfter->SetMarkerColor(kSecondaryColor); gAfter->SetMarkerSize(1.1);
                 if (gBefore->GetN()) gBefore->Draw("P SAME");
                 if (gAfter->GetN()) gAfter->Draw("P SAME");
                 keep.push_back(gBefore); keep.push_back(gAfter);
             }
             TLine* vl = new TLine(vertexZ, 0, vertexZ, 30);
-            vl->SetLineColor(kRed); vl->SetLineWidth(3); vl->SetLineStyle(2);
+            vl->SetLineColor(kVertexColor); vl->SetLineWidth(3); vl->SetLineStyle(2);
             vl->Draw(); keep.push_back(vl);
-            TLatex* vt = new TLatex(vertexZ + 0.5, 27, "vertex");
-            vt->SetTextColor(kRed); vt->SetTextSize(0.05); vt->SetTextFont(62);
+            TLatex* vt = new TLatex(vertexZ + 0.5, 27, "reco vtx");
+            vt->SetTextColor(kVertexColor); vt->SetTextSize(0.045); vt->SetTextFont(62);
             vt->Draw(); keep.push_back(vt);
-        }
-
-        // Text panel
-        text->cd();
-        std::vector<TString> lines;
-        lines.push_back(Form("%s  run %d / subrun %d / event %d   |   selected as %s   |   KE at vertex %.0f MeV   |   vertex (%.1f, %.1f, %.1f) cm   |   stitched primary: %s",
-            Sample.Data(), run, subrun, event, kCategoryLabels[Category], energyAtVertex, vertexX, vertexY, vertexZ, kStitchedLabels[stitched]));
-        if (isMC) {
-            TString truth = Form("True category: %s.  True daughters of primary (KE > 10 MeV):", kBackgroundNames.count(background) ? kBackgroundNames.at(background).Data() : "?");
-            for (int i = 0; i < std::min(geant_list_size, kMaxG4ED); ++i) {
-                if (Mother[i] != primaryG4) continue;
-                double ke = 1000 * (Eng[i] - Mass[i]);
-                if (ke < 10 || pdg[i] == 2112 || pdg[i] > 100000) continue;
-                double pp = std::sqrt(Px[i] * Px[i] + Py[i] * Py[i] + Pz[i] * Pz[i]);
-                truth += Form("  %d (%.0f MeV, cos#theta_{z}=%.2f)", pdg[i], ke, pp > 0 ? Pz[i] / pp : 1.0);
+            if (drawTrueVertex && std::abs(trueVertexZ - vertexZ) < 30) {
+                TLine* tl = new TLine(trueVertexZ, 0, trueVertexZ, 30);
+                tl->SetLineColor(kVertexColor); tl->SetLineWidth(2); tl->SetLineStyle(3);
+                tl->Draw(); keep.push_back(tl);
+                // Put the label on the side away from the reco vertex label
+                bool left = trueVertexZ < vertexZ;
+                TLatex* tt = new TLatex(trueVertexZ + (left ? -0.5 : 0.5), 24, "true vtx");
+                tt->SetTextAlign(left ? 31 : 11); tt->SetTextColor(kVertexColor); tt->SetTextSize(0.045); tt->SetTextFont(62);
+                tt->Draw(); keep.push_back(tt);
             }
-            lines.push_back(truth);
         }
-        TString dists = "Closest track endpoint to vertex (3D):";
-        for (int trk = 0; trk < nTracks; ++trk) if (trk != primaryTrk) dists += Form("  trk %d %.1f cm%s", trk, vertexDistance(trk), isNear(trk) ? "" : " (out)");
-        lines.push_back(dists);
-        lines.push_back("The dashed circle is the projected vertex sphere: tracks offset in y look closer than they are.");
-        lines.push_back(Form("Tracks with an endpoint within %.0f cm (3D) of the vertex, PID'd by the selection:", VERTEX_RADIUS));
-        if (trackLines->GetEntries() == 0) lines.push_back("   none");
-        for (int i = 0; i < trackLines->GetEntries(); ++i) lines.push_back("   " + ((TObjString*) trackLines->At(i))->GetString());
 
+        // Text panel. blindText = true: no MC truth (reco and selection information only);
+        // the full text always goes to the log (events.txt, or the answer key in blind mode)
+        auto buildLines = [&](bool blindText) {
+            std::vector<TString> lines;
+            TString outcome = Stage > 0 ? Form("rejected at step %d: %s", Stage, REJECTION_STAGE_LABELS[Stage]) : Form("selected as %s", kCategoryLabels[category]);
+            TString keText  = energyAtVertex >= 0 ? Form("KE at vertex %.0f MeV", energyAtVertex) : TString("KE at vertex n/a (cut before the primary PID)");
+            TString vtxText = Stage > 0 && Stage <= 2 ? "vertex = primary end (not yet fitted)" : "reco vertex";
+            TString stitchText = kStitchedLabels[stitched];
+            lines.push_back(Form("%s  run %d / subrun %d / event %d   |   %s%s", Sample.Data(), run, subrun, event, outcome.Data(), blindText && isMC ? "   |   truth blinded" : ""));
+            lines.push_back(Form("%s   |   %s (%.1f, %.1f, %.1f) cm, %s fiducial volume   |   stitched primary: %s", keText.Data(), vtxText.Data(),
+                                 vertexX, vertexY, vertexZ, isWithinReducedVolume(vertexX, vertexY, vertexZ) ? "inside" : "outside", stitchText.Data()));
+            if (isMC && !blindText) {
+                TString truth = Form("True category: %s.", kBackgroundNames.count(background) ? kBackgroundNames.at(background).Data() : "?");
+                if (haveTrueVertex) truth += Form("  True vertex (%.1f, %.1f, %.1f) cm, %s fiducial volume, %.1f cm from the reco vertex.",
+                    trueVertexX, trueVertexY, trueVertexZ, isWithinReducedVolume(trueVertexX, trueVertexY, trueVertexZ) ? "inside" : "outside",
+                    std::hypot(std::hypot(trueVertexX - vertexX, trueVertexY - vertexY), trueVertexZ - vertexZ));
+                lines.push_back(truth);
+                truth = "True daughters of primary (KE > 10 MeV):";
+                for (int i = 0; i < std::min(geant_list_size, kMaxG4ED); ++i) {
+                    if (Mother[i] != primaryG4) continue;
+                    double ke = 1000 * (Eng[i] - Mass[i]);
+                    if (ke < 10 || pdg[i] == 2112 || pdg[i] > 100000) continue;
+                    double pp = std::sqrt(Px[i] * Px[i] + Py[i] * Py[i] + Pz[i] * Pz[i]);
+                    truth += Form("  %d (%.0f MeV, cos#theta_{z}=%.2f)", pdg[i], ke, pp > 0 ? Pz[i] / pp : 1.0);
+                }
+                lines.push_back(truth);
+            }
+            // Closest track endpoints, wrapped so that busy events (e.g. rejected for through-going tracks) stay inside the canvas
+            const int kTracksPerLine = 7;
+            TString dists = Form("Closest track endpoint to vertex (3D; (out) = farther than the %.0f cm vertex radius):", VERTEX_RADIUS);
+            int nListed = 0;
+            for (int trk = 0; trk < nTracks; ++trk) {
+                if (trk == primaryTrk) continue;
+                if (nListed > 0 && nListed % kTracksPerLine == 0) { lines.push_back(dists); dists = "    "; }
+                dists += Form("  trk %d %.1f cm%s", trk, vertexDistance(trk), isNear(trk) ? "" : " (out)");
+                nListed++;
+            }
+            lines.push_back(dists);
+            lines.push_back("The dashed circle is the projected vertex sphere: tracks offset in y look closer than they are.");
+            lines.push_back(Form("Tracks with an endpoint within %.0f cm (3D) of the vertex%s:", VERTEX_RADIUS, ", PID'd by the selection"));
+            if (trackLines->GetEntries() == 0) lines.push_back("   none");
+            for (int i = 0; i < trackLines->GetEntries(); ++i) {
+                TString line = ((TObjString*) trackLines->At(i))->GetString();
+                if (blindText) TPRegexp(",\\s*true pdg=.*$").Substitute(line, "");   // drops the true pdg / KE (MC)
+                lines.push_back("   " + line);
+            }
+            return lines;
+        };
+        std::vector<TString> lines = buildLines(Blind);
+        text->cd();
         double y = 0.90, step = 0.9 / std::max<size_t>(lines.size(), 8);
         for (const TString& line : lines) {
             TLatex* l = new TLatex(0.01, y, line);
@@ -549,7 +689,7 @@ void EventDisplay(
 
         log << "=== " << iCand << ": run " << run << " subrun " << subrun << " event " << event
             << " (" << *file << " entry " << entry << ")" << std::endl;
-        for (const TString& line : lines) log << line << std::endl;
+        for (const TString& line : buildLines(false)) log << line << std::endl;
         log << std::endl;
 
         delete c;
