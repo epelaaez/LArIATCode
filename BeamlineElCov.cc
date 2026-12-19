@@ -378,7 +378,6 @@ void BeamlineElCov() {
                 std::swap(ev.recoEndY[trk_idx], ev.recoBeginY[trk_idx]);
                 std::swap(ev.recoEndZ[trk_idx], ev.recoBeginZ[trk_idx]);
 
-                std::reverse(ev.recoResR[trk_idx].begin(), ev.recoResR[trk_idx].end());
                 std::reverse(ev.recoDEDX[trk_idx].begin(), ev.recoDEDX[trk_idx].end());
             } else {
                 ev.isTrackInverted.push_back(false);
@@ -1107,6 +1106,7 @@ void BeamlineElCov() {
         const double initialKE  = WCKE - calculatedEnLoss;
 
         ev.weight *= GetKEWeight(hWeightsFrontFace, initialKE);
+        ev.weight *= CompositionCVWeight(ev.truthPrimaryPDG); // beam composition central value (Helpers.h)
 
         ///////////////////////////
         // Get truth information //
@@ -1252,12 +1252,14 @@ void BeamlineElCov() {
         }
 
         // Check these are in order
+        bool reverseBack = false;
         if (ev.wcMatchZPos.size() > 1 && ev.wcMatchZPos.front() > ev.wcMatchZPos.back()) {
             std::reverse(ev.wcMatchZPos.begin(), ev.wcMatchZPos.end());
             std::reverse(ev.wcMatchDEDX.begin(), ev.wcMatchDEDX.end());
             std::reverse(ev.wcMatchEDep.begin(), ev.wcMatchEDep.end());
             std::reverse(ev.wcMatchXPos.begin(), ev.wcMatchXPos.end());
             std::reverse(ev.wcMatchYPos.begin(), ev.wcMatchYPos.end());
+            reverseBack = true;
         }
 
         double energyDeposited  = 0;
@@ -1291,6 +1293,15 @@ void BeamlineElCov() {
         }
 
         double energyAtVertex = initialKE - energyDeposited;
+
+        // Restore the original ordering: the stitched-segment PID below indexes these from the track end
+        if (reverseBack) {
+            std::reverse(ev.wcMatchZPos.begin(), ev.wcMatchZPos.end());
+            std::reverse(ev.wcMatchDEDX.begin(), ev.wcMatchDEDX.end());
+            std::reverse(ev.wcMatchEDep.begin(), ev.wcMatchEDep.end());
+            std::reverse(ev.wcMatchXPos.begin(), ev.wcMatchXPos.end());
+            std::reverse(ev.wcMatchYPos.begin(), ev.wcMatchYPos.end());
+        }
 
         // Reject if vertex outside reduced volume
         if (!isWithinReducedVolume(breakPointX, breakPointY, breakPointZ)) continue;

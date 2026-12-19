@@ -1,3 +1,4 @@
+#include "TRandom3.h"
 #include "TFile.h"
 #include "TTree.h"
 #include "TString.h"
@@ -57,7 +58,13 @@ void FakeData(int sample = 1) {
         FDScenario = FakeDataFD::Scenario::FDc;
     } else if (sample == 4) {
         FDScenario = FakeDataFD::Scenario::FDd;
+    } else if (sample == 5) {
+        // Nominal cross sections with the beamline momentum smeared (the MC WC momentum is the true momentum at WC4;
+        // the beamline resolution is ~1.5%). FD_PSMEAR overrides the width; FD_PSMEAR=0 gives a pure closure sample.
+        FDScenario = FakeDataFD::Scenario::Nominal;
     }
+    const double FDPSmear = (sample == 5) ? (gSystem->Getenv("FD_PSMEAR") ? std::atof(gSystem->Getenv("FD_PSMEAR")) : 0.015) : 0.0;
+    TRandom3 FDRandom(20261202);
 
     ///////////////////
     // Load branches //
@@ -267,7 +274,6 @@ void FakeData(int sample = 1) {
                 std::swap(ev.recoEndY[trk_idx], ev.recoBeginY[trk_idx]);
                 std::swap(ev.recoEndZ[trk_idx], ev.recoBeginZ[trk_idx]);
 
-                std::reverse(ev.recoResR[trk_idx].begin(), ev.recoResR[trk_idx].end());
                 std::reverse(ev.recoDEDX[trk_idx].begin(), ev.recoDEDX[trk_idx].end());
             } else {
                 ev.isTrackInverted.push_back(false);
@@ -276,6 +282,7 @@ void FakeData(int sample = 1) {
 
         // Load wire-chamber track information
         ev.WCTrackMomentum = wctrk_momentum[0];
+        if (FDPSmear > 0) ev.WCTrackMomentum *= (1.0 + FDRandom.Gaus(0.0, FDPSmear));
         ev.WCTheta         = wctrk_theta[0];
         ev.WCPhi           = wctrk_phi[0];
         ev.WC4PrimaryX     = WC4xPos[0];
@@ -1005,6 +1012,7 @@ void FakeData(int sample = 1) {
         const double initialKE  = WCKE - calculatedEnLoss;
 
         ev.weight *= GetKEWeight(hWeightsFrontFace, initialKE);
+        ev.weight *= CompositionCVWeight(ev.truthPrimaryPDG); // beam composition central value (Helpers.h)
 
         ///////////////////////////////
         // Get weight for this event //
@@ -1149,12 +1157,14 @@ void FakeData(int sample = 1) {
         }
 
         // Check these are in order
+        bool reverseBack = false;
         if (ev.wcMatchZPos.size() > 1 && ev.wcMatchZPos.front() > ev.wcMatchZPos.back()) {
             std::reverse(ev.wcMatchZPos.begin(), ev.wcMatchZPos.end());
             std::reverse(ev.wcMatchDEDX.begin(), ev.wcMatchDEDX.end());
             std::reverse(ev.wcMatchEDep.begin(), ev.wcMatchEDep.end());
             std::reverse(ev.wcMatchXPos.begin(), ev.wcMatchXPos.end());
             std::reverse(ev.wcMatchYPos.begin(), ev.wcMatchYPos.end());
+            reverseBack = true;
         }
 
         // At this point, we want to fill the incident kinetic energy histograms
@@ -1175,6 +1185,15 @@ void FakeData(int sample = 1) {
             }
         }
         double energyAtVertex = initialKE - energyDeposited;
+
+        // Restore the original ordering: the stitched-segment PID below indexes these from the track end
+        if (reverseBack) {
+            std::reverse(ev.wcMatchZPos.begin(), ev.wcMatchZPos.end());
+            std::reverse(ev.wcMatchDEDX.begin(), ev.wcMatchDEDX.end());
+            std::reverse(ev.wcMatchEDep.begin(), ev.wcMatchEDep.end());
+            std::reverse(ev.wcMatchXPos.begin(), ev.wcMatchXPos.end());
+            std::reverse(ev.wcMatchYPos.begin(), ev.wcMatchYPos.end());
+        }
 
         // Reject if vertex outside reduced volume
         if (!isWithinReducedVolume(breakPointX, breakPointY, breakPointZ)) continue;
@@ -1328,7 +1347,7 @@ void FakeData(int sample = 1) {
         }
 
         // Fill abs 0p
-        if (numClustersInduction < MAX_NUM_CLUSTERS_INDUCTION) {
+        if (numLargeClustersInduction < MAX_NUM_LARGE_CLUSTERS_INDUCTION) {
             hPionAbs0p->Fill(energyAtVertex, ev.weight * fd_weight);
             continue;
         }

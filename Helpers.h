@@ -1,6 +1,7 @@
 #pragma once
 
 #include <vector>
+#include <cstdlib>
 #include <string>
 #include <algorithm>
 #include <cmath>
@@ -178,6 +179,50 @@ const double maxZ = 87.0;
 // Uncertainty on beamline muon and electron composition
 const double MUON_COMP_UNC     = 0.26;
 const double ELECTRON_COMP_UNC = 1.00;
+
+// Beam muon fraction r = N_mu / (N_pi + N_mu) after the through-going and small-track cuts.
+//   MUON_FRAC_MC: value in the MC sample as generated
+//   MUON_FRAC_CV, _LO, _HI: data-driven central value and +-1 sigma from the composition template fit
+//                           (BeamlineMuFitHo.C, uncertainty from BeamlineMuFitGenUnivs.C; docs/BeamlineMuonComposition.md)
+// The MC is re-weighted to MUON_FRAC_CV with CompositionCVWeight(), keeping N_pi + N_mu fixed. The environment
+// variable MUON_CV_R overrides the central value (MUON_CV_R=0.312074 gives back the MC composition).
+const double MUON_FRAC_MC = 0.312074;
+const double MUON_FRAC_CV = 0.136;
+const double MUON_FRAC_LO = 0.112;
+const double MUON_FRAC_HI = 0.153;
+inline double MuonFractionCV() {
+    static const double r = []() { const char* v = std::getenv("MUON_CV_R"); return v ? std::atof(v) : MUON_FRAC_CV; }();
+    return r;
+}
+inline double CompositionCVWeight(int primaryPDG) {
+    if (primaryPDG == 13)   return MuonFractionCV() / MUON_FRAC_MC;
+    if (primaryPDG == -211) return (1.0 - MuonFractionCV()) / (1.0 - MUON_FRAC_MC);
+    return 1.0;
+}
+
+// Inputs and outputs of the composition fits (BeamlineMuFit.cc, BeamlineMuFitHo.C, BeamlineMuFitGenUnivs.C).
+// Fit inputs are filled by RecoClassify3Cat.cc (MC) and DataClassify.cc (data); the per-universe pion templates by
+// GeneratorCov.cc. The fit templates are always filled with the MC composition (no CompositionCVWeight).
+const TString MUON_FIT_INPUTS_MC   = "/exp/lariat/app/users/epelaez/histos/beamlinemu/MuonFitInputs_MC.root";
+const TString MUON_FIT_INPUTS_DATA = "/exp/lariat/app/users/epelaez/histos/beamlinemu/MuonFitInputs_Data.root";
+const TString GENERATOR_MUFIT_FILE = "/exp/lariat/app/users/epelaez/histos/generator/MuonFitUnivs.root";
+const int    MUON_FIT_NBINS_Z      = 40;    // vertex / end z of primary, 2.5 cm bins
+const double MUON_FIT_ZMIN         = 0.0;
+const double MUON_FIT_ZMAX         = 100.0;
+const int    MUON_FIT_NBINS_SLICES = 40;    // number of incident-flux entries per event
+const double MUON_FIT_SLICES_MAX   = 120.0;
+// Interacting / non-interacting length of the WC-matched track (J. Ho thesis, FERMILAB-THESIS-2020-30, Sec. 5.1.2),
+// filled right after the WC/TPC match, 1 cm bins
+const int    HO_FIT_NBINS = 90;
+const double HO_FIT_MAX   = 90.0;
+const double HO_FID_XMIN = 1.0, HO_FID_XMAX = 46.0, HO_FID_YMIN = -19.0, HO_FID_YMAX = 19.0, HO_FID_ZMAX = 86.0;
+// Returns +length if the track ends inside the fiducial box (interacting), -length if it leaves it (non-interacting)
+inline double HoSignedLength(double bx, double by, double bz, double ex, double ey, double ez) {
+    if (ez < bz) { std::swap(bx, ex); std::swap(by, ey); std::swap(bz, ez); }
+    double len = std::sqrt((ex - bx) * (ex - bx) + (ey - by) * (ey - by) + (ez - bz) * (ez - bz));
+    bool inside = ex > HO_FID_XMIN && ex < HO_FID_XMAX && ey > HO_FID_YMIN && ey < HO_FID_YMAX && ez < HO_FID_ZMAX;
+    return inside ? len : -len;
+}
 
 // Values for chi^2 secondary fits
 
