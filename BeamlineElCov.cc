@@ -1107,6 +1107,7 @@ void BeamlineElCov() {
         const double initialKE  = WCKE - calculatedEnLoss;
 
         ev.weight *= GetKEWeight(hWeightsFrontFace, initialKE);
+        ev.weight *= CompositionCVWeight(ev.truthPrimaryPDG); // beam composition central value (Helpers.h)
 
         ///////////////////////////
         // Get truth information //

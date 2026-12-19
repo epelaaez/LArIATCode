@@ -64,6 +64,22 @@ void GeneratorCov() {
         tree_w->GetEntry(i); eventToWeightEntry[w_evt] = i;
     }
 
+    // Composition-fit templates: nominal for all species, plus one pion template per generator universe, so the
+    // pion-interaction uncertainty of the fit uses the same model variations as this systematic (BeamlineMuFitGenUnivs.C)
+    const std::vector<TString> MFSpecies = {"Pion", "Muon", "Electron"};
+    std::vector<TH1D*> hMFIntLen, hMFNonIntLen, hMFVertexZ, hMFIntLenU, hMFNonIntLenU, hMFVertexZU;
+    for (const TString& sp : MFSpecies) {
+        hMFIntLen.push_back(new TH1D("hHoIntLen" + sp, ";Interacting length [cm];Events", HO_FIT_NBINS, 0, HO_FIT_MAX));
+        hMFNonIntLen.push_back(new TH1D("hHoNonIntLen" + sp, ";Non-interacting length [cm];Events", HO_FIT_NBINS, 0, HO_FIT_MAX));
+        hMFVertexZ.push_back(new TH1D("hMuFitVertexZ" + sp, ";Primary vertex / end z [cm];Events", MUON_FIT_NBINS_Z, MUON_FIT_ZMIN, MUON_FIT_ZMAX));
+    }
+    for (int iUniv = 0; iUniv < NUM_UNIVERSES; ++iUniv) {
+        hMFIntLenU.push_back(new TH1D(Form("hHoIntLenPion_Univ%d", iUniv), "", HO_FIT_NBINS, 0, HO_FIT_MAX));
+        hMFNonIntLenU.push_back(new TH1D(Form("hHoNonIntLenPion_Univ%d", iUniv), "", HO_FIT_NBINS, 0, HO_FIT_MAX));
+        hMFVertexZU.push_back(new TH1D(Form("hMuFitVertexZPion_Univ%d", iUniv), "", MUON_FIT_NBINS_Z, MUON_FIT_ZMIN, MUON_FIT_ZMAX));
+    }
+    auto mfIdx = [](int pdg) { return pdg == -211 ? 0 : pdg == 13 ? 1 : pdg == 11 ? 2 : -1; };
+
     // Get nominal measured histogram
     TString NominalFilePath = "/exp/lariat/app/users/epelaez/histos/nominal/Reco.root";
     std::unique_ptr<TFile> NominalFile(TFile::Open(NominalFilePath));
@@ -1134,6 +1150,8 @@ void GeneratorCov() {
         const double initialKE  = WCKE - calculatedEnLoss;
 
         ev.weight *= GetKEWeight(hWeightsFrontFace, initialKE);
+        const double fitWeight = ev.weight; // front-face KE weight only: used for the composition-fit templates
+        ev.weight *= CompositionCVWeight(ev.truthPrimaryPDG); // beam composition central value (Helpers.h)
 
         ///////////////////////////
         // Get truth information //
@@ -1174,6 +1192,15 @@ void GeneratorCov() {
 
         // Reject stuff with no data products
         if (!ev.WC2TPCMatch || ev.WC2TPCsize != 1) continue;
+
+        // Composition-fit templates (interacting / non-interacting length), nominal and per universe for pions
+        {
+            int idx = mfIdx(ev.truthPrimaryPDG);
+            double sl = HoSignedLength(ev.WC2TPCPrimaryBeginX, ev.WC2TPCPrimaryBeginY, ev.WC2TPCPrimaryBeginZ, ev.WC2TPCPrimaryEndX, ev.WC2TPCPrimaryEndY, ev.WC2TPCPrimaryEndZ);
+            if (idx >= 0) (sl >= 0 ? hMFIntLen[idx] : hMFNonIntLen[idx])->Fill(std::fabs(sl), fitWeight);
+            if (idx == 0) for (int iUniv = 0; iUniv < NUM_UNIVERSES; ++iUniv)
+                (sl >= 0 ? hMFIntLenU[iUniv] : hMFNonIntLenU[iUniv])->Fill(std::fabs(sl), evt_weights->at(iUniv) * fitWeight);
+        }
 
         ////////////////////////////////
         // Cylinder and TG track cuts //
@@ -1312,6 +1339,13 @@ void GeneratorCov() {
             }
         }
         double energyAtVertex = initialKE - energyDeposited;
+
+        // Composition-fit templates (vertex z, after the small-track cut)
+        {
+            int idx = mfIdx(ev.truthPrimaryPDG);
+            if (idx >= 0) hMFVertexZ[idx]->Fill(breakPointZ, fitWeight);
+            if (idx == 0) for (int iUniv = 0; iUniv < NUM_UNIVERSES; ++iUniv) hMFVertexZU[iUniv]->Fill(breakPointZ, evt_weights->at(iUniv) * fitWeight);
+        }
 
         // Add incident to universes. In the case of generator systematics, we do not want to 
         // vary the incident flux, but only the interacting flux through the weights given
@@ -2026,6 +2060,13 @@ void GeneratorCov() {
     ////////////////////////////
     // Save covariance matrix //
     ////////////////////////////
+
+    {
+        TFile mfFile(GENERATOR_MUFIT_FILE, "RECREATE");
+        for (auto* v : {&hMFIntLen, &hMFNonIntLen, &hMFVertexZ, &hMFIntLenU, &hMFNonIntLenU, &hMFVertexZU})
+            for (TH1D* h : *v) h->Write("", TObject::kOverwrite);
+        mfFile.Close();
+    }
 
     TFile* saveFile = new TFile("/exp/lariat/app/users/epelaez/histos/generator/Measure.root", "RECREATE");
     saveFile->cd();

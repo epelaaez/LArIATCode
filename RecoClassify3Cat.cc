@@ -195,6 +195,26 @@ void RecoClassify3Cat() {
     TH1D* hFrontFacePionKEElectron = new TH1D("hFrontFacePionKEElectron", "hFrontFacePionKEElectron;;", NUM_BINS_KE_FINE, ARRAY_KE_FINE_BINS.data());
     TH1D* hFrontFacePionKEMuon     = new TH1D("hFrontFacePionKEMuon", "hFrontFacePionKEMuon;;", NUM_BINS_KE_FINE, ARRAY_KE_FINE_BINS.data());
 
+    // Beam composition fit inputs, split by true primary and filled with the MC composition (fitWeight).
+    // hMuFit*: after the small-track cut. PionInt / PionNoInt split pions by whether the true primary ends inside the TPC.
+    // hHo*:    interacting / non-interacting length right after the WC/TPC match (BeamlineMuFitHo.C)
+    const std::vector<TString> MuFitSpecies = {"Pion", "Muon", "Electron", "PionInt", "PionNoInt"};
+    std::vector<TH1D*> hMuFitVertexZ, hMuFitSlices, hHoIntLen, hHoNonIntLen;
+    for (const TString& sp : MuFitSpecies) {
+        hMuFitVertexZ.push_back(new TH1D("hMuFitVertexZ" + sp, "hMuFitVertexZ" + sp + ";Primary vertex / end z [cm];Events", MUON_FIT_NBINS_Z, MUON_FIT_ZMIN, MUON_FIT_ZMAX));
+        hMuFitSlices.push_back(new TH1D("hMuFitSlices" + sp, "hMuFitSlices" + sp + ";Incident-flux entries per event;Events", MUON_FIT_NBINS_SLICES, 0, MUON_FIT_SLICES_MAX));
+    }
+    for (const TString& sp : {TString("Pion"), TString("Muon"), TString("Electron")}) {
+        hHoIntLen.push_back(new TH1D("hHoIntLen" + sp, "hHoIntLen" + sp + ";Interacting length [cm];Events", HO_FIT_NBINS, 0, HO_FIT_MAX));
+        hHoNonIntLen.push_back(new TH1D("hHoNonIntLen" + sp, "hHoNonIntLen" + sp + ";Non-interacting length [cm];Events", HO_FIT_NBINS, 0, HO_FIT_MAX));
+    }
+    auto muFitSpeciesIndex = [](int primaryPDG) {
+        if (primaryPDG == -211) return 0;
+        if (primaryPDG == 13)   return 1;
+        if (primaryPDG == 11)   return 2;
+        return -1;
+    };
+
     TH1D* hFrontFaceKENoWeight         = new TH1D("hFrontFaceKENoWeight", "hFrontFaceKENoWeight;;", NUM_BINS_KE_FINE, ARRAY_KE_FINE_BINS.data());
     TH1D* hFrontFaceKEPionNoWeight     = new TH1D("hFrontFaceKEPionNoWeight", "hFrontFaceKEPionNoWeight;;", NUM_BINS_KE_FINE, ARRAY_KE_FINE_BINS.data());
     TH1D* hFrontFaceKEElectronNoWeight = new TH1D("hFrontFaceKEElectronNoWeight", "hFrontFaceKEElectronNoWeight;;", NUM_BINS_KE_FINE, ARRAY_KE_FINE_BINS.data());
@@ -1458,17 +1478,19 @@ void RecoClassify3Cat() {
         } else { calculatedEnLoss = energyLossCalculation(ev.WC4PrimaryX, ev.trajectoryInitialMomentumX, isData); }
         const double initialKE = WCKE - calculatedEnLoss;
 
-        hFrontFaceKENoWeightPre->Fill(initialKE);
+        hFrontFaceKENoWeightPre->Fill(initialKE, CompositionCVWeight(ev.truthPrimaryPDG));
         if (ev.truthPrimaryPDG == -211) {
-            hFrontFaceKEPionNoWeightPre->Fill(initialKE);
+            hFrontFaceKEPionNoWeightPre->Fill(initialKE, CompositionCVWeight(ev.truthPrimaryPDG));
         } else if (ev.truthPrimaryPDG == 13) {
-            hFrontFaceKEMuonNoWeightPre->Fill(initialKE);
+            hFrontFaceKEMuonNoWeightPre->Fill(initialKE, CompositionCVWeight(ev.truthPrimaryPDG));
         } else if (ev.truthPrimaryPDG == 11) {
-            hFrontFaceKEElectronNoWeightPre->Fill(initialKE);
+            hFrontFaceKEElectronNoWeightPre->Fill(initialKE, CompositionCVWeight(ev.truthPrimaryPDG));
         }
 
         // Reweigh!
         ev.weight *= GetKEWeight(hWeightsFrontFace, initialKE);
+        const double fitWeight = ev.weight; // front-face KE weight only: used for the composition-fit templates
+        ev.weight *= CompositionCVWeight(ev.truthPrimaryPDG); // beam composition central value (Helpers.h)
 
         /////////////////////////
         // Data-MC comparisons //
@@ -2009,6 +2031,13 @@ void RecoClassify3Cat() {
         }
         hDataProdsAndWC2TPC->Fill(ev.backgroundType, ev.weight);
 
+        // Composition fit inputs (interacting / non-interacting length)
+        {
+            int idx = muFitSpeciesIndex(ev.truthPrimaryPDG);
+            double sl = HoSignedLength(ev.WC2TPCPrimaryBeginX, ev.WC2TPCPrimaryBeginY, ev.WC2TPCPrimaryBeginZ, ev.WC2TPCPrimaryEndX, ev.WC2TPCPrimaryEndY, ev.WC2TPCPrimaryEndZ);
+            if (idx >= 0) (sl >= 0 ? hHoIntLen[idx] : hHoNonIntLen[idx])->Fill(std::fabs(sl), fitWeight);
+        }
+
         //////////////////////////////////
         // Check WC/front-face momentum //
         //////////////////////////////////
@@ -2023,16 +2052,16 @@ void RecoClassify3Cat() {
         }
 
         hFrontFaceKE->Fill(initialKE, ev.weight);
-        hFrontFaceKENoWeight->Fill(initialKE);
+        hFrontFaceKENoWeight->Fill(initialKE, CompositionCVWeight(ev.truthPrimaryPDG));
         if (ev.truthPrimaryPDG == -211) {
             hFrontFaceKEPion->Fill(initialKE, ev.weight);
-            hFrontFaceKEPionNoWeight->Fill(initialKE);
+            hFrontFaceKEPionNoWeight->Fill(initialKE, CompositionCVWeight(ev.truthPrimaryPDG));
         } else if (ev.truthPrimaryPDG == 13) {
             hFrontFaceKEMuon->Fill(initialKE, ev.weight);
-            hFrontFaceKEMuonNoWeight->Fill(initialKE);
+            hFrontFaceKEMuonNoWeight->Fill(initialKE, CompositionCVWeight(ev.truthPrimaryPDG));
         } else if (ev.truthPrimaryPDG == 11) {
             hFrontFaceKEElectron->Fill(initialKE, ev.weight);
-            hFrontFaceKEElectronNoWeight->Fill(initialKE);
+            hFrontFaceKEElectronNoWeight->Fill(initialKE, CompositionCVWeight(ev.truthPrimaryPDG));
         }
 
         /////////////////////
@@ -2265,6 +2294,7 @@ void RecoClassify3Cat() {
 
         //////////////////////
         // Incident KE fill //
+        int muFitNumSlices = 0; // number of incident-flux entries for this event (composition fit)
         //////////////////////
 
         // Check these are in order
@@ -2310,6 +2340,7 @@ void RecoClassify3Cat() {
             if (isWithinReducedVolume(ev.wcMatchXPos.at(iDep), ev.wcMatchYPos.at(iDep), ev.wcMatchZPos.at(iDep))) {
                 hIncidentKE->Fill(initialKE - energyDeposited, ev.weight);
                 hIncidentKEFine->Fill(initialKE - energyDeposited, ev.weight);
+                muFitNumSlices++;
 
                 // Background breakdown
                 if (ev.truthPrimaryPDG == -211) {
@@ -2325,6 +2356,24 @@ void RecoClassify3Cat() {
             }
         }
         double energyAtVertex = initialKE - energyDeposited;
+
+        // Composition fit inputs (vertex z and incident-flux entries)
+        {
+            int idx = muFitSpeciesIndex(ev.truthPrimaryPDG);
+            if (idx >= 0) {
+                hMuFitVertexZ[idx]->Fill(breakPointZ, fitWeight);
+                hMuFitSlices[idx]->Fill(muFitNumSlices, fitWeight);
+            }
+            if (idx == 0) {
+                const double margin = 2.0; // cm from the TPC boundary
+                bool endsInside =
+                    ev.truthPrimaryVertexX > minX + margin && ev.truthPrimaryVertexX < maxX - margin &&
+                    ev.truthPrimaryVertexY > minY + margin && ev.truthPrimaryVertexY < maxY - margin &&
+                    ev.truthPrimaryVertexZ > minZ + margin && ev.truthPrimaryVertexZ < maxZ - margin;
+                hMuFitVertexZ[endsInside ? 3 : 4]->Fill(breakPointZ, fitWeight);
+                hMuFitSlices[endsInside ? 3 : 4]->Fill(muFitNumSlices, fitWeight);
+            }
+        }
 
         if (reverseBack) {
             std::reverse(ev.wcMatchDEDX.begin(), ev.wcMatchDEDX.end());
@@ -3036,6 +3085,13 @@ void RecoClassify3Cat() {
     hMCLengthCandidateProtons->Write("", TObject::kOverwrite);
 
     comparisonsFile->Close();
+
+    // Save composition fit inputs
+    {
+        TFile muFitFile(MUON_FIT_INPUTS_MC, "RECREATE");
+        for (auto* v : {&hMuFitVertexZ, &hMuFitSlices, &hHoIntLen, &hHoNonIntLen}) for (TH1D* h : *v) h->Write("", TObject::kOverwrite);
+        muFitFile.Close();
+    }
 
     ///////////////////////////////////
     // Corrections for incident flux //

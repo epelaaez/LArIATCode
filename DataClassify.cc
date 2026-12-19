@@ -254,6 +254,13 @@ void DataClassify() {
     TH1D* hFrontFaceKE        = new TH1D("hFrontFaceKE", "hFrontFaceKE;;", NUM_BINS_KE_FINE, ARRAY_KE_FINE_BINS.data());
     TH1D* hFrontFaceKEPionCut = new TH1D("hFrontFaceKEPionCut", "hFrontFaceKEPionCut;;", NUM_BINS_KE_FINE, ARRAY_KE_FINE_BINS.data());
 
+    // Beam composition fit inputs (see RecoClassify3Cat.cc for the MC templates)
+    TH1D* hMuFitVertexZData = new TH1D("hMuFitVertexZData", "hMuFitVertexZData;Primary vertex / end z [cm];Events", MUON_FIT_NBINS_Z, MUON_FIT_ZMIN, MUON_FIT_ZMAX);
+    TH1D* hMuFitSlicesData  = new TH1D("hMuFitSlicesData", "hMuFitSlicesData;Incident-flux entries per event;Events", MUON_FIT_NBINS_SLICES, 0, MUON_FIT_SLICES_MAX);
+    TH1D* hHoIntLenData     = new TH1D("hHoIntLenData", "hHoIntLenData;Interacting length [cm];Events", HO_FIT_NBINS, 0, HO_FIT_MAX);
+    TH1D* hHoNonIntLenData  = new TH1D("hHoNonIntLenData", "hHoNonIntLenData;Non-interacting length [cm];Events", HO_FIT_NBINS, 0, HO_FIT_MAX);
+    for (TH1D* h : {hMuFitVertexZData, hMuFitSlicesData, hHoIntLenData, hHoNonIntLenData}) h->SetDirectory(nullptr);
+
     // Pitch and dE/dx
     TH1D* hTrackPitch = new TH1D("hTrackPitch", "hTrackPitch;;", 40, 0.2, 0.8);
     TH1D* hTrackdEdx  = new TH1D("hTrackdEdx", "hTrackdEdx;;", 48, 0, 6);
@@ -507,6 +514,12 @@ void DataClassify() {
         hFrontFaceKE->Fill(initialKE);
         hWCKE->Fill(WCKE);
 
+        // Composition fit inputs (interacting / non-interacting length, same stage as the MC WC/TPC-match templates)
+        {
+            double sl = HoSignedLength(ev.WC2TPCPrimaryBeginX, ev.WC2TPCPrimaryBeginY, ev.WC2TPCPrimaryBeginZ, ev.WC2TPCPrimaryEndX, ev.WC2TPCPrimaryEndY, ev.WC2TPCPrimaryEndZ);
+            (sl >= 0 ? hHoIntLenData : hHoNonIntLenData)->Fill(std::fabs(sl));
+        }
+
         /////////////////////////////////////////
         // All this are valid events, analyze! //
         /////////////////////////////////////////
@@ -580,6 +593,7 @@ void DataClassify() {
         EventsPassingSmall++;
 
         hFrontFaceKEPionCut->Fill(initialKE);
+        int muFitNumSlices = 0; // number of incident-flux entries for this event (composition fit)
 
         ///////////////////////
         // Primary track PID //
@@ -671,9 +685,14 @@ void DataClassify() {
             if (isWithinReducedVolume(ev.wcMatchXPos.at(iDep), ev.wcMatchYPos.at(iDep), ev.wcMatchZPos.at(iDep))) {
                 hIncidentKE->Fill(initialKE - energyDeposited);
                 hIncidentKEFine->Fill(initialKE - energyDeposited);
+                muFitNumSlices++;
             }
         }
         double energyAtVertex = initialKE - energyDeposited;
+
+        // Composition fit inputs (vertex z and incident-flux entries)
+        hMuFitVertexZData->Fill(breakPointZ);
+        hMuFitSlicesData->Fill(muFitNumSlices);
 
         if (reverseBack) {
             std::reverse(ev.wcMatchDEDX.begin(), ev.wcMatchDEDX.end());
@@ -1457,6 +1476,13 @@ void DataClassify() {
 
     outAll.Write();
     outAll.Close();
+
+    // Save composition fit inputs
+    {
+        TFile muFitFile(MUON_FIT_INPUTS_DATA, "RECREATE");
+        for (TH1D* h : {hMuFitVertexZData, hMuFitSlicesData, hHoIntLenData, hHoNonIntLenData}) h->Write("", TObject::kOverwrite);
+        muFitFile.Close();
+    }
 
     std::cout << "\nWrote " << written.size() << " objects to " << outPath << std::endl;
 }
