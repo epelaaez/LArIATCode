@@ -1,6 +1,6 @@
 # Beam muon composition
 
-How the muon content of the negative 60A beam is set in this analysis, and what it does to the results.
+How the muon content of the negative 60A beam is set in this analysis.
 
 ## Summary
 
@@ -39,27 +39,6 @@ The fit describes the data well (χ² = 188 for 180 bins, including MC statistic
 - The 68% range of r is 0.114–0.153 for the main fit.
 
 ![](../figs/Systematics/BeamlineMuFitGenUnivs/MuonFractionGeneratorUniverses.png)
-
-## Effect on the results
-
-Full analysis chain with the MC composition (r = 0.312 ± 26%) and with the data-driven composition:
-
-| Scattering | Abs 0p |
-|---|---|
-| ![](figs/XS_Scatter.png) | ![](figs/XS_Abs0p.png) |
-
-- **Cross sections drop by 25–40%.** In the MC, muons were half of the reconstructed incident flux, so the pion flux was underestimated.
-- **The beamline-muon uncertainty shrinks.** For scattering at 100–200 MeV it goes from 23% to 10%.
-- **The sum of our channels agrees better with the inclusive π⁻–Ar measurement.** The expected sum is the inclusive value × the Geant4 fraction of the total cross section covered by our three channels (about 0.93).
-
-![](figs/SumVsInclusive.png)
-
-| KE [MeV] | Expected from inclusive [b] | MC composition [b] | Data-driven composition [b] |
-|---|---|---|---|
-| 100–200 | 1.37 ± 0.07 | 1.85 ± 0.36 | 1.13 ± 0.20 |
-| 200–300 | 1.26 ± 0.09 | 1.65 ± 0.27 | 1.15 ± 0.18 |
-
-All numbers, including every uncertainty source, are in [BeamlineMuonComposition_tables.md](BeamlineMuonComposition_tables.md).
 
 ## Where it lives in the code
 
