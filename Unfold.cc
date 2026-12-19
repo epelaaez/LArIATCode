@@ -1,3 +1,4 @@
+#include <unordered_set>
 #include "TFile.h"
 #include "TTree.h"
 #include "TString.h"
@@ -65,6 +66,16 @@ void Unfold() {
     TVectorD TrueSignal(N); H2V(TrueNominal, TrueSignal);
     TMatrixD Response(N, N); H2M(ResponseNominal, Response, kTRUE);
 
+    // Optional extra covariance, same hook as DataUnfold.cc (EXTRA_COV_FILE / EXTRA_COV_LABEL)
+    TH2D* ExtraCovariance = nullptr;
+    std::string ExtraCovLabel = gSystem->Getenv("EXTRA_COV_LABEL") ? gSystem->Getenv("EXTRA_COV_LABEL") : "EnergyLossData";
+    std::unique_ptr<TFile> ExtraCovFile;
+    if (gSystem->Getenv("EXTRA_COV_FILE")) {
+        ExtraCovFile.reset(TFile::Open(gSystem->Getenv("EXTRA_COV_FILE")));
+        if (ExtraCovFile && !ExtraCovFile->IsZombie()) ExtraCovariance = (TH2D*) ExtraCovFile->Get("hMeasureCovMatrix");
+        std::cout << "Extra covariance " << ExtraCovLabel << ": " << (ExtraCovariance ? "loaded" : "NOT FOUND") << std::endl;
+    }
+
     std::vector<TH2D*> CovarianceMatrices = {
         StatCovariance,
         MCStatCovariance, 
@@ -82,6 +93,8 @@ void Unfold() {
         "BeamlineMu",
         "BeamlineEl"
     };
+
+    if (ExtraCovariance) { CovarianceMatrices.push_back(ExtraCovariance); CovarianceLabels.push_back(ExtraCovLabel); }
 
     std::vector<TMatrixD> Covariances; Covariances.reserve(CovarianceMatrices.size());
     TMatrixD TotalCovariance(N, N); TotalCovariance.Zero();
@@ -633,4 +646,24 @@ void Unfold() {
         "Kinetic Energy [MeV]",
         "Cross section [barn] per 100 MeV"
     );
+
+    ////////////////////////////////////////////////////////////
+    // Save the Asimov (MC) unfolding results for blind studies //
+    ////////////////////////////////////////////////////////////
+    {
+        TString outPath = "/exp/lariat/app/users/epelaez/histos/mc_closure/Unfold1.root";
+        gSystem->mkdir(gSystem->DirName(outPath), true);
+        TFile outAll(outPath, "RECREATE");
+        std::unordered_set<std::string> written;
+        auto writeOnce = [&](TObject* obj) {
+            if (!obj) return;
+            const std::string name = obj->GetName();
+            if (!name.empty() && written.insert(name).second) obj->Write(name.c_str(), TObject::kOverwrite);
+        };
+        for (auto& group : PlotGroups) for (auto* h : group) writeOnce(h);
+        for (auto* h : UnfPerInteraction) writeOnce(h);
+        for (auto* h : TrueKE) writeOnce(h);
+        outAll.Close();
+        std::cout << "Wrote " << written.size() << " objects to " << outPath << std::endl;
+    }
 }

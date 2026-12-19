@@ -254,6 +254,37 @@ void DataClassify() {
     TH1D* hFrontFaceKE        = new TH1D("hFrontFaceKE", "hFrontFaceKE;;", NUM_BINS_KE_FINE, ARRAY_KE_FINE_BINS.data());
     TH1D* hFrontFaceKEPionCut = new TH1D("hFrontFaceKEPionCut", "hFrontFaceKEPionCut;;", NUM_BINS_KE_FINE, ARRAY_KE_FINE_BINS.data());
 
+    // Beamline muon fraction fit inputs (after small-track cut, before reduced-volume cut)
+
+    // Stopping-pion candidates (primary best fit by the stopping-pion template), for the upstream energy-loss study
+    TTree* tStopPion = new TTree("StoppingPions", "Contained, pion-like primary tracks (flags: inRV, pionBest)");
+    tStopPion->SetDirectory(nullptr);
+    float spWCKE, spELossUsed, spInitialKE, spWC4X, spHaloDisc, spRRMax, spStraightLen, spStartZ, spEndX, spEndY, spEndZ;
+    float spPionChi2, spMIPChi2, spProtonChi2, spStitchChi2, spTrueFFKE, spTrueFFZ, spWeight;
+    int   spNCalo, spTruePDG, spBackground;
+    std::vector<float> spDEDX, spRR, spPitch;
+    int spInRV, spPionBest;
+    tStopPion->Branch("WCKE", &spWCKE);             tStopPion->Branch("ELossUsed", &spELossUsed);
+    tStopPion->Branch("initialKE", &spInitialKE);   tStopPion->Branch("WC4X", &spWC4X);
+    tStopPion->Branch("haloDisc", &spHaloDisc);     tStopPion->Branch("rrMax", &spRRMax);
+    tStopPion->Branch("straightLen", &spStraightLen); tStopPion->Branch("startZ", &spStartZ);
+    tStopPion->Branch("endX", &spEndX); tStopPion->Branch("endY", &spEndY); tStopPion->Branch("endZ", &spEndZ);
+    tStopPion->Branch("pionChi2", &spPionChi2);     tStopPion->Branch("MIPChi2", &spMIPChi2);
+    tStopPion->Branch("protonChi2", &spProtonChi2); tStopPion->Branch("stitchChi2", &spStitchChi2);
+    tStopPion->Branch("trueFFKE", &spTrueFFKE);     tStopPion->Branch("trueFFZ", &spTrueFFZ);
+    tStopPion->Branch("weight", &spWeight);         tStopPion->Branch("nCalo", &spNCalo);
+    tStopPion->Branch("truePDG", &spTruePDG);       tStopPion->Branch("background", &spBackground);
+    tStopPion->Branch("dedx", &spDEDX);             tStopPion->Branch("rr", &spRR);
+    tStopPion->Branch("pitch", &spPitch); tStopPion->Branch("inRV", &spInRV); tStopPion->Branch("pionBest", &spPionBest);
+
+    TH1D* hMuFitVertexZData = new TH1D("hMuFitVertexZData", "hMuFitVertexZData;Primary vertex / end z [cm];Events", MUON_FIT_NBINS_Z, MUON_FIT_ZMIN, MUON_FIT_ZMAX);
+    TH1D* hMuFitSlicesData  = new TH1D("hMuFitSlicesData", "hMuFitSlicesData;Incident-flux entries per event;Events", MUON_FIT_NBINS_SLICES, 0, MUON_FIT_SLICES_MAX);
+    hMuFitVertexZData->SetDirectory(nullptr);
+    TH1D* hHoIntLenData    = new TH1D("hHoIntLenData", "hHoIntLenData;Interacting length [cm];Events", HO_FIT_NBINS, 0, HO_FIT_MAX);
+    TH1D* hHoNonIntLenData = new TH1D("hHoNonIntLenData", "hHoNonIntLenData;Non-interacting length [cm];Events", HO_FIT_NBINS, 0, HO_FIT_MAX);
+    hHoIntLenData->SetDirectory(nullptr); hHoNonIntLenData->SetDirectory(nullptr);
+    hMuFitSlicesData->SetDirectory(nullptr);
+
     // Pitch and dE/dx
     TH1D* hTrackPitch = new TH1D("hTrackPitch", "hTrackPitch;;", 40, 0.2, 0.8);
     TH1D* hTrackdEdx  = new TH1D("hTrackdEdx", "hTrackdEdx;;", 48, 0, 6);
@@ -293,6 +324,12 @@ void DataClassify() {
     TH1D* hSecLengthPionDEDX   = new TH1D("hSecLengthPionDEDX", ";Track length [cm];", 50, 0, 50);
     TH2D* hSecDEDXvsResR       = new TH2D("hSecDEDXvsResR", ";Residual range [cm];dE/dx [MeV/cm]", 60, 0, 30, 60, 0, 30);
 
+    // Reco KE of secondaries near the vertex in selected events: [selected category][PID tag][containment]
+    TH1D* hSelSecRecoKE[3][7][3];
+    for (int cat = 0; cat < 3; ++cat) for (int tag = 0; tag < 7; ++tag) for (int cont = 0; cont < 3; ++cont)
+        hSelSecRecoKE[cat][tag][cont] = new TH1D(secSelKEName(cat, tag, cont), ";Reco KE [MeV];", 40, 0, 400);
+    TH1D* hSelNumEvents = new TH1D("hSelNumEvents", ";Selected category;", 3, 0, 3);
+
     // Selected events (for event displays)
     TTree* tSelected = new TTree("SelectedEvents", "SelectedEvents");
     tSelected->SetDirectory(nullptr);
@@ -314,6 +351,28 @@ void DataClassify() {
     tSelected->Branch("tracks", &selTracks);
     int selStitched;
     tSelected->Branch("stitched", &selStitched);
+
+    // Events rejected at each selection stage (same branches, plus the stage; see REJECTION_STAGE_NAMES in Helpers.h),
+    // capped at MAX_SAVED_REJECTED_PER_STAGE events per stage
+    TTree* tRejected = new TTree("RejectedEvents", "RejectedEvents");
+    tRejected->SetDirectory(nullptr);
+    int selStage;
+    tRejected->Branch("stage", &selStage);
+    tRejected->Branch("category", &selCategory);
+    tRejected->Branch("file", &selFile);
+    tRejected->Branch("entry", &selEntry);
+    tRejected->Branch("run", &selRun);
+    tRejected->Branch("subrun", &selSubrun);
+    tRejected->Branch("event", &selEvent);
+    tRejected->Branch("background", &selBackground);
+    tRejected->Branch("weight", &selWeight);
+    tRejected->Branch("vertexX", &selVertexX);
+    tRejected->Branch("vertexY", &selVertexY);
+    tRejected->Branch("vertexZ", &selVertexZ);
+    tRejected->Branch("energyAtVertex", &selKE);
+    tRejected->Branch("tracks", &selTracks);
+    tRejected->Branch("stitched", &selStitched);
+    std::vector<int> numSavedRejected(NUM_REJECTION_STAGES + 1, 0);
 
     // Stitched-primary outcome at the secondary PID stage, and for selected Np events
     TH1D* hSecStitched   = new TH1D("hSecStitched", ";Stitched segment tag;", 5, 0, 5);
@@ -561,6 +620,7 @@ void DataClassify() {
 
         // Check WC and front-face momentum
         double WCKE             = TMath::Sqrt(ev.WCTrackMomentum * ev.WCTrackMomentum + PionMass * PionMass) - PionMass;
+        double onTheFlyPxForLoss = 0;
         double calculatedEnLoss = energyLossCalculation();
         if (isData) {
             double tanThetaCosPhi = TMath::Tan(ev.WCTheta) * TMath::Cos(ev.WCPhi);
@@ -568,11 +628,18 @@ void DataClassify() {
             double den            = TMath::Sqrt(1 + tanThetaCosPhi * tanThetaCosPhi);
             double onTheFlyPz     = ev.WCTrackMomentum / den;
             double onTheFlyPx     = onTheFlyPz * tanThetaSinPhi;
-            calculatedEnLoss      = energyLossCalculation(ev.WC4PrimaryX, onTheFlyPx, isData);
+            onTheFlyPxForLoss     = onTheFlyPx;
+            calculatedEnLoss      = energyLossCalculation(ev.WC4PrimaryX, onTheFlyPx, isData, WCKE);
         }
         const double initialKE = WCKE - calculatedEnLoss;
         hFrontFaceKE->Fill(initialKE);
         hWCKE->Fill(WCKE);
+
+        // Ho-style composition fit inputs (same stage as the MC WC/TPC-match histograms)
+        {
+            double sl = HoSignedLength(ev.WC2TPCPrimaryBeginX, ev.WC2TPCPrimaryBeginY, ev.WC2TPCPrimaryBeginZ, ev.WC2TPCPrimaryEndX, ev.WC2TPCPrimaryEndY, ev.WC2TPCPrimaryEndZ);
+            (sl >= 0 ? hHoIntLenData : hHoNonIntLenData)->Fill(std::fabs(sl));
+        }
 
         /////////////////////////////////////////
         // All this are valid events, analyze! //
@@ -639,14 +706,39 @@ void DataClassify() {
         }
 
         // Apply cuts
-        if (numTGTracks > MAX_NUM_TG_TRACKS) continue;
+        // Secondary studies: save events for event displays (selected events, and events rejected at each selection stage).
+        // Before the primary PID the vertex is the end of the WC-matched track; the KE at the vertex and the secondary
+        // summary are only available once they have been computed.
+        auto saveEvent = [&](TTree* tree, int category, int stage, double vx, double vy, double vz, double ke, const std::string& tracksSummary, int stitched) {
+            selCategory   = category;
+            selStage      = stage;
+            selFile       = Chain->GetCurrentFile()->GetName();
+            selEntry      = Chain->GetTree()->GetReadEntry();
+            selRun        = run; selSubrun = subrun; selEvent = event;
+            selVertexX    = vx; selVertexY = vy; selVertexZ = vz;
+            selKE         = ke;
+            selTracks     = tracksSummary;
+            selStitched   = stitched;
+            tree->Fill();
+        };
+        auto saveRejected = [&](int stage, double vx, double vy, double vz, double ke = -1, const std::string& tracksSummary = "", int stitched = 0) {
+            if (numSavedRejected[stage] >= MAX_SAVED_REJECTED_PER_STAGE) return;
+            numSavedRejected[stage]++;
+            saveEvent(tRejected, -1, stage, vx, vy, vz, ke, tracksSummary, stitched);
+        };
+
+        if (numTGTracks > MAX_NUM_TG_TRACKS) {
+            saveRejected(1, ev.WC2TPCPrimaryEndX, ev.WC2TPCPrimaryEndY, ev.WC2TPCPrimaryEndZ);
+            continue;
+        }
         EventsPassingTG++;
 
         hSmallTracksInCylinder->Fill(numSmallTracksInCylinder);
-        if (numSmallTracksInCylinder > ALLOWED_CYLINDER_SMALL_TRACKS) continue;
+        if (numSmallTracksInCylinder > ALLOWED_CYLINDER_SMALL_TRACKS) { saveRejected(2, ev.WC2TPCPrimaryEndX, ev.WC2TPCPrimaryEndY, ev.WC2TPCPrimaryEndZ); continue; }
         EventsPassingSmall++;
 
         hFrontFaceKEPionCut->Fill(initialKE);
+        int muFitNumSlices = 0; // number of incident-flux entries for this event (muon fraction fit)
 
         ///////////////////////
         // Primary track PID //
@@ -738,9 +830,14 @@ void DataClassify() {
             if (isWithinReducedVolume(ev.wcMatchXPos.at(iDep), ev.wcMatchYPos.at(iDep), ev.wcMatchZPos.at(iDep))) {
                 hIncidentKE->Fill(initialKE - energyDeposited);
                 hIncidentKEFine->Fill(initialKE - energyDeposited);
+                muFitNumSlices++;
             }
         }
         double energyAtVertex = initialKE - energyDeposited;
+
+        // Muon fraction fit inputs
+        hMuFitVertexZData->Fill(breakPointZ);
+        hMuFitSlicesData->Fill(muFitNumSlices);
 
         if (reverseBack) {
             std::reverse(ev.wcMatchDEDX.begin(), ev.wcMatchDEDX.end());
@@ -751,18 +848,41 @@ void DataClassify() {
             std::reverse(ev.wcMatchZPos.begin(), ev.wcMatchZPos.end());
         }
 
+        // Contained pion-like candidates for the upstream energy-loss study: primary ends inside the TPC and is more
+        // pion- than proton-like. Filled before the reduced-volume and PID cuts (flags stored) to keep the statistics
+        {
+            const double m = 2.0; // cm from the TPC boundary
+            bool contained = breakPointX > minX + m && breakPointX < maxX - m && breakPointY > minY + m && breakPointY < maxY - m && breakPointZ < maxZ - m;
+            if (contained && pionChi2 < protonChi2) {
+            spInRV = isWithinReducedVolume(breakPointX, breakPointY, breakPointZ); spPionBest = (minChi2 == pionChi2);
+            spPitch.assign(ev.wcMatchPitch.begin(), ev.wcMatchPitch.end());
+            spWCKE = WCKE; spELossUsed = calculatedEnLoss; spInitialKE = initialKE; spWC4X = ev.WC4PrimaryX;
+            spHaloDisc = 0.0733 * onTheFlyPxForLoss + 1.3 * ev.WC4PrimaryX - 31;
+            spRRMax = ev.wcMatchResR.empty() ? 0 : *std::max_element(ev.wcMatchResR.begin(), ev.wcMatchResR.end());
+            spStraightLen = distance(ev.WC2TPCPrimaryBeginX, ev.WC2TPCPrimaryEndX, ev.WC2TPCPrimaryBeginY, ev.WC2TPCPrimaryEndY, ev.WC2TPCPrimaryBeginZ, ev.WC2TPCPrimaryEndZ);
+            spStartZ = std::min(ev.WC2TPCPrimaryBeginZ, ev.WC2TPCPrimaryEndZ);
+            spEndX = breakPointX; spEndY = breakPointY; spEndZ = breakPointZ;
+            spPionChi2 = pionChi2; spMIPChi2 = MIPChi2; spProtonChi2 = protonChi2; spStitchChi2 = minStitchedChi2;
+            spTrueFFKE = -999; spTrueFFZ = -999;
+            spWeight = 1; spNCalo = ev.wcMatchDEDX.size();
+            spTruePDG = 0; spBackground = -1;
+            spDEDX.assign(ev.wcMatchDEDX.begin(), ev.wcMatchDEDX.end()); spRR.assign(ev.wcMatchResR.begin(), ev.wcMatchResR.end());
+            tStopPion->Fill();
+            }
+        }
+
         ////////////////////////
         // Reduced volume cut //
         ////////////////////////
 
-        if (!isWithinReducedVolume(breakPointX, breakPointY, breakPointZ)) continue;
+        if (!isWithinReducedVolume(breakPointX, breakPointY, breakPointZ)) { saveRejected(3, breakPointX, breakPointY, breakPointZ, energyAtVertex); continue; }
         EventsInRedVol++;
 
         /////////////////////
         // Primary PID cut //
         /////////////////////
 
-        if (minChi2 == pionChi2 || minChi2 == protonChi2) continue;
+        if (minChi2 == pionChi2 || minChi2 == protonChi2) { saveRejected(4, breakPointX, breakPointY, breakPointZ, energyAtVertex); continue; }
         EventsPassingPrimaryPID++;
 
         /////////////////////////
@@ -781,6 +901,7 @@ void DataClassify() {
 
         // Secondary studies: leading proton-tagged track and per-track summary for event displays
         double secLeadProtonKE = -1, secLeadProtonCos = -2;
+        std::vector<SecTrackInfo> secTracksNearVertex; // filled into hSelSecRecoKE once the event is classified
         std::string secTrackSummary;
 
         // std::cout << "Break point: (" << breakPointX << ", " << breakPointY << ", " << breakPointZ << ")" << std::endl;
@@ -852,6 +973,7 @@ void DataClassify() {
                         isSecondaryContained(ev.recoBeginX.at(trk_idx), ev.recoBeginY.at(trk_idx), ev.recoBeginZ.at(trk_idx)) :
                         isSecondaryContained(ev.recoEndX.at(trk_idx), ev.recoEndY.at(trk_idx), ev.recoEndZ.at(trk_idx));
                     hSecContained[0]->Fill(contained);
+                    secTracksNearVertex.push_back({recoKE, tagPionChi2 ? 4 : tagProtonChi2 ? 1 : tagPionDEDX ? 5 : 2, contained, 0});
                     if (tagProtonChi2 || tagProtonDEDX) hSecContained[1]->Fill(contained);
                     if (tagPionChi2 || tagPionDEDX)     hSecContained[2]->Fill(contained);
 
@@ -881,8 +1003,8 @@ void DataClassify() {
 
                     TString tagLabel = tagPionChi2 ? "pi(chi2)" : tagProtonChi2 ? "p(chi2)" : tagPionDEDX ? "pi(dEdx)" : "p(dEdx)";
                     secTrackSummary += Form(
-                        "trk %zu: L=%.1f cm, KEreco=%.0f MeV, cosZ=%.2f, chi2p=%.2f, chi2pi=%.2f, <dEdx>=%.2f, tag=%s\n",
-                        trk_idx, thisTrackLength, recoKE, cosZ, protonChi2, pionChi2, secondaryMeanDEDX, tagLabel.Data()
+                        "trk %zu: L=%.1f cm, KEreco=%.0f MeV, cosZ=%.2f, chi2p=%.2f, chi2pi=%.2f, <dEdx>=%.2f, contained=%d, tag=%s\n",
+                        trk_idx, thisTrackLength, recoKE, cosZ, protonChi2, pionChi2, secondaryMeanDEDX, contained ? 1 : 0, tagLabel.Data()
                     );
                 }
 
@@ -1000,15 +1122,14 @@ void DataClassify() {
 
         // Secondary studies: save selected events for event displays
         auto fillSelected = [&](int category) {
-            selCategory = category;
-            selFile     = Chain->GetCurrentFile()->GetName();
-            selEntry    = Chain->GetTree()->GetReadEntry();
-            selRun      = run; selSubrun = subrun; selEvent = event;
-            selVertexX  = breakPointX; selVertexY = breakPointY; selVertexZ = breakPointZ;
-            selKE       = energyAtVertex;
-            selTracks   = secTrackSummary;
-            selStitched = stitchedTag;
-            tSelected->Fill();
+            saveEvent(tSelected, category, 0, breakPointX, breakPointY, breakPointZ, energyAtVertex, secTrackSummary, stitchedTag);
+            hSelNumEvents->Fill(category);
+            for (const SecTrackInfo& t : secTracksNearVertex) {
+                int anyTag = (t.tag <= 2) ? 3 : 6; // ProtonAny / PionAny
+                for (int tag : {0, t.tag, anyTag})
+                    for (int cont : {0, t.contained ? 1 : 2})
+                        hSelSecRecoKE[category][tag][cont]->Fill(t.recoKE);
+            }
         };
 
         //////////////////////////////////////////
@@ -1017,7 +1138,7 @@ void DataClassify() {
 
         if (totalTaggedPions > 0) {
             // Reject events with > 1 pion
-            if (totalTaggedPions > 1 || newSecondaryPion) continue;
+            if (totalTaggedPions > 1 || newSecondaryPion) { saveRejected(5, breakPointX, breakPointY, breakPointZ, energyAtVertex, secTrackSummary, stitchedTag); continue; }
 
             // Select as scatter
             EventsSelectedAsScatter++;
@@ -1028,7 +1149,7 @@ void DataClassify() {
         }
 
         if (totalTaggedProtons > 0) {
-            if (secondaryTaggedProton == 0 && otherTaggedProton > 0) continue;
+            if (secondaryTaggedProton == 0 && otherTaggedProton > 0) { saveRejected(6, breakPointX, breakPointY, breakPointZ, energyAtVertex, secTrackSummary, stitchedTag); continue; }
 
             // Select as Np absorption
             EventsSelectedAsAbsNp++;
@@ -1208,6 +1329,7 @@ void DataClassify() {
 
         // We are done, all events that reach here are
         // rejected as background
+        saveRejected(7, breakPointX, breakPointY, breakPointZ, energyAtVertex, secTrackSummary, stitchedTag);
     }
 
     // Diagnostics
@@ -1659,6 +1781,24 @@ void DataClassify() {
     outAll.Write();
     outAll.Close();
 
+
+    // Save stopping-pion candidates
+    {
+        gSystem->mkdir(gSystem->DirName(STOPPING_PION_TREE_DATA), true);
+        TFile spFile(STOPPING_PION_TREE_DATA, "RECREATE");
+        tStopPion->Write();
+        spFile.Close();
+    }
+    // Save muon fraction fit inputs
+    {
+        TFile muFitFile(MUON_FIT_INPUTS_DATA, "RECREATE");
+        hMuFitVertexZData->Write("", TObject::kOverwrite);
+        hMuFitSlicesData->Write("", TObject::kOverwrite);
+        hHoIntLenData->Write("", TObject::kOverwrite);
+        hHoNonIntLenData->Write("", TObject::kOverwrite);
+        muFitFile.Close();
+    }
+
     // Secondary studies output
     TFile* secStudiesFile = new TFile("/exp/lariat/app/users/epelaez/analysis_matt/files/SecondaryStudies_Data.root", "RECREATE");
     secStudiesFile->cd();
@@ -1671,11 +1811,15 @@ void DataClassify() {
     }
     hSecDEDXvsResR->Write("", TObject::kOverwrite);
     for (TH1D* h : hSecContained) h->Write("", TObject::kOverwrite);
+    for (int cat = 0; cat < 3; ++cat) for (int tag = 0; tag < 7; ++tag) for (int cont = 0; cont < 3; ++cont)
+        hSelSecRecoKE[cat][tag][cont]->Write("", TObject::kOverwrite);
+    hSelNumEvents->Write("", TObject::kOverwrite);
     for (TH1D* h : hSecMeanDEDX) h->Write("", TObject::kOverwrite);
     for (TH2D* h : hSecLenAngle) h->Write("", TObject::kOverwrite);
     hSecStitched->Write("", TObject::kOverwrite);
     hSecStitchedNp->Write("", TObject::kOverwrite);
     tSelected->Write("", TObject::kOverwrite);
+    tRejected->Write("", TObject::kOverwrite);
     secStudiesFile->Close();
 
     std::cout << "\nWrote " << written.size() << " objects to " << outPath << std::endl;

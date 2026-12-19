@@ -1,6 +1,7 @@
 #pragma once
 
 #include <vector>
+#include <cstdlib>
 #include <string>
 #include <algorithm>
 #include <cmath>
@@ -149,6 +150,21 @@ struct EventInfo {
     double maxLocalLinearityD;
 };
 
+// Secondary studies: reco KE of secondaries near the vertex in selected events, sliced by selected category,
+// PID tag and containment (the stitched primary segment is not included: it has no separate reco track)
+const std::vector<TString> SEC_SEL_CAT_NAMES  = {"Abs0p", "AbsNp", "Scatter"};
+const std::vector<TString> SEC_TAG_NAMES      = {"All", "ProtonChi2", "ProtonDEDX", "ProtonAny", "PionChi2", "PionDEDX", "PionAny"};
+const std::vector<TString> SEC_CONT_NAMES     = {"All", "Contained", "Exiting"};
+struct SecTrackInfo {
+    double recoKE;   // MeV
+    int    tag;      // index into SEC_TAG_NAMES: 1 = p(chi2), 2 = p(dEdx), 4 = pi(chi2), 5 = pi(dEdx)
+    bool   contained;
+    int    trueCat;  // MC: index into the true-particle split; 0 for data
+};
+inline TString secSelKEName(int cat, int tag, int cont) {
+    return "hSelSecRecoKE_" + SEC_SEL_CAT_NAMES[cat] + "_" + SEC_TAG_NAMES[tag] + "_" + SEC_CONT_NAMES[cont];
+}
+
 struct HitCluster {
     int                plane;
     double             clusterSize;
@@ -179,6 +195,52 @@ const double maxZ = 87.0;
 const double MUON_COMP_UNC     = 0.26;
 const double ELECTRON_COMP_UNC = 1.00;
 
+// Inputs for the data-driven beamline muon fraction fit (BeamlineMuFit.cc). Filled by RecoClassify3Cat.cc (MC)
+// and DataClassify.cc (data) after the small-track cut, before the reduced-volume cut
+const TString MUON_FIT_INPUTS_MC   = "/exp/lariat/app/users/epelaez/histos/beamlinemu/MuonFitInputs_MC.root";
+const TString MUON_FIT_INPUTS_DATA = "/exp/lariat/app/users/epelaez/histos/beamlinemu/MuonFitInputs_Data.root";
+// Optional beam-composition central value for studies. If the environment variable MUON_CV_R is set, MC events
+// with a primary muon / pion are reweighted so that r = N_mu / (N_pi + N_mu) after the small-track cut becomes
+// MUON_CV_R instead of the MC value MUON_FRAC_MC, keeping N_pi + N_mu fixed. Unset = weight 1 (default behaviour).
+// (BeamlineMuCov.cc handles its own central value through MUCOV_R_CV.)
+const double MUON_FRAC_MC = 0.312074;
+inline double CompositionCVWeight(int primaryPDG) {
+    static const double rCV = []() { const char* v = std::getenv("MUON_CV_R"); return v ? std::atof(v) : -1.0; }();
+    if (rCV < 0) return 1.0;
+    if (primaryPDG == 13)   return rCV / MUON_FRAC_MC;
+    if (primaryPDG == -211) return (1.0 - rCV) / (1.0 - MUON_FRAC_MC);
+    return 1.0;
+}
+// Stopping-pion upstream energy-loss study (StoppingPionLoss.C): events whose primary is best described by the
+// stopping-pion dE/dx template (rejected by the primary PID), filled by RecoClassify3Cat.cc and DataClassify.cc
+const TString STOPPING_PION_TREE_MC   = "/exp/lariat/app/users/epelaez/histos/stoppingpion/StoppingPions_MC.root";
+const TString STOPPING_PION_TREE_DATA = "/exp/lariat/app/users/epelaez/histos/stoppingpion/StoppingPions_Data.root";
+
+// Ho-style composition fit (J. Ho thesis, FERMILAB-THESIS-2020-30, Sec. 5.1.2): interacting / non-interacting
+// length of the WC-matched track, filled right after the WC/TPC match (before the through-going and small-track
+// cuts, so electrons are still present), 1 cm bins
+const int    HO_FIT_NBINS = 90;
+const double HO_FIT_MAX   = 90.0;
+const double HO_FID_XMIN = 1.0, HO_FID_XMAX = 46.0, HO_FID_YMIN = -19.0, HO_FID_YMAX = 19.0, HO_FID_ZMAX = 86.0;
+// Returns +length if the track ends inside the fiducial box (interacting), -length if it leaves it (non-interacting)
+inline double HoSignedLength(double bx, double by, double bz, double ex, double ey, double ez) {
+    if (ez < bz) { std::swap(bx, ex); std::swap(by, ey); std::swap(bz, ez); }
+    double len = std::sqrt((ex - bx) * (ex - bx) + (ey - by) * (ey - by) + (ez - bz) * (ez - bz));
+    bool inside = ex > HO_FID_XMIN && ex < HO_FID_XMAX && ey > HO_FID_YMIN && ey < HO_FID_YMAX && ez < HO_FID_ZMAX;
+    return inside ? len : -len;
+}
+
+// Generator (G4Reweight) universes of the muon-fraction fit templates, filled by GeneratorCov.cc: pion templates are
+// re-weighted per universe so the pion-interaction uncertainty of the composition fit uses the same model variations
+// as the generator systematic (BeamlineMuFitGenUnivs.C)
+const TString GENERATOR_MUFIT_FILE = "/exp/lariat/app/users/epelaez/histos/generator/MuonFitUnivs.root";
+
+const int    MUON_FIT_NBINS_Z      = 40;    // vertex / end z of primary, 2.5 cm bins
+const double MUON_FIT_ZMIN         = 0.0;
+const double MUON_FIT_ZMAX         = 100.0;
+const int    MUON_FIT_NBINS_SLICES = 40;    // number of incident-flux entries per event
+const double MUON_FIT_SLICES_MAX   = 120.0;
+
 // Values for chi^2 secondary fits
 
 // Classify pions 
@@ -194,6 +256,19 @@ double MEAN_DEDX_THRESHOLD = 4.0;
 
 // Vertex radius
 double VERTEX_RADIUS = 10.0;
+
+// Selection stages (after the beamline / WC2TPC quality cuts) at which events are rejected. Events rejected at each
+// stage are saved to the RejectedEvents tree of the secondary-studies files, for event displays (EventDisplay.cc)
+const int   NUM_REJECTION_STAGES         = 7;
+const int   MAX_SAVED_REJECTED_PER_STAGE = 2000;
+const char* REJECTION_STAGE_NAMES[]  = {
+    "selected", "TGTracks", "CylinderTracks", "ReducedVolume", "PrimaryPID", "ManyPions", "ProtonDEDXOnly", "Clusters0p"
+};
+const char* REJECTION_STAGE_LABELS[] = {
+    "not rejected", "too many through-going tracks", "too many small tracks in the beam cylinder", "vertex outside the reduced volume",
+    "primary PID (pion- or proton-like primary)", "more than one tagged pion", "proton tagged by mean dE/dx only",
+    "large unreconstructed hit clusters (0p candidate)"
+};
 
 // Distance from the TPC walls (in x and y) for a secondary track end to count as contained
 double CONTAINMENT_MARGIN = 2.0;
@@ -436,6 +511,8 @@ struct EventVariables {
     // Incident KE
     bool                validTrueIncidentKE      = true;
     std::vector<double> trueIncidentKEContributions;
+    double              truthFrontFaceKE         = -999; // MeV, true KE at the first trajectory point inside the TPC
+    double              truthFrontFaceZ          = -999; // cm, z of that point
 
     // Classification
     int backgroundType    = -1;
@@ -548,6 +625,7 @@ double distance(double x1, double x2, double y1, double y2, double z1, double z2
 double meanDEDX(std::vector<double> trackDEDX, bool isTrackReversed, int pointsToUse);
 double energyLossCalculation();
 double energyLossCalculation(double x, double px, bool isData);
+double energyLossCalculation(double x, double px, bool isData, double keWC);
 double getClusterElongation(HitCluster cluster);
 double getClusterWidth(HitCluster cluster);
 

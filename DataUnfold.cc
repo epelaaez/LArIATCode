@@ -132,6 +132,17 @@ void DataUnfold() {
         }
     }
 
+    // Optional extra covariance (e.g. the data-driven upstream energy-loss covariance from shifted-data reruns):
+    // EXTRA_COV_FILE = ROOT file with hMeasureCovMatrix, EXTRA_COV_LABEL = its label (default "EnergyLossData")
+    TH2D* ExtraCovariance = nullptr;
+    std::string ExtraCovLabel = gSystem->Getenv("EXTRA_COV_LABEL") ? gSystem->Getenv("EXTRA_COV_LABEL") : "EnergyLossData";
+    std::unique_ptr<TFile> ExtraCovFile;
+    if (gSystem->Getenv("EXTRA_COV_FILE")) {
+        ExtraCovFile.reset(TFile::Open(gSystem->Getenv("EXTRA_COV_FILE")));
+        if (ExtraCovFile && !ExtraCovFile->IsZombie()) ExtraCovariance = (TH2D*) ExtraCovFile->Get("hMeasureCovMatrix");
+        std::cout << "Extra covariance " << ExtraCovLabel << ": " << (ExtraCovariance ? "loaded" : "NOT FOUND") << std::endl;
+    }
+
     // Organize covariance matrices
     std::vector<TH2D*> CovarianceMatrices = {
         StatCovariance,
@@ -150,6 +161,8 @@ void DataUnfold() {
         "BeamlineMu",
         "BeamlineEl"
     };
+
+    if (ExtraCovariance) { CovarianceMatrices.push_back(ExtraCovariance); CovarianceLabels.push_back(ExtraCovLabel); }
 
     std::vector<TMatrixD> Covariances; Covariances.reserve(CovarianceMatrices.size());
     TMatrixD TotalCovariance(N, N); TotalCovariance.Zero();

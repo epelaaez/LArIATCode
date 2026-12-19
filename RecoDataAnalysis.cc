@@ -640,7 +640,7 @@ void RecoDataAnalysis() {
             double den            = TMath::Sqrt(1 + tanThetaCosPhi * tanThetaCosPhi);
             double onTheFlyPz     = ev.WCTrackMomentum / den;
             double onTheFlyPx     = onTheFlyPz * tanThetaSinPhi;
-            calculatedEnLoss      = energyLossCalculation(ev.WC4PrimaryX, onTheFlyPx, isData);
+            calculatedEnLoss      = energyLossCalculation(ev.WC4PrimaryX, onTheFlyPx, isData, WCKE);
         }
         const double initialKE = WCKE - calculatedEnLoss;
 

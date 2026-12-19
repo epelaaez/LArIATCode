@@ -36,22 +36,45 @@ void BeamlineMuCov() {
 	const double MUON_FRAC_NOM = 0.312074;
 	const double PION_FRAC_NOM = 0.687926;
 
-	// Relative pion variation required to keep N_pi + N_mu fixed
-	const double PION_COMP_UNC =
-	    MUON_COMP_UNC * MUON_FRAC_NOM / PION_FRAC_NOM;
+	// Muon fraction r = N_mu / (N_pi + N_mu) used as the central value and for the -/+ universes. N_pi + N_mu is
+	// kept fixed. Defaults reproduce the MC composition with a +/-MUON_COMP_UNC relative variation. They can be
+	// overridden for studies with environment variables (see BeamlineMuFit.cc for the data-driven values):
+	//   MUCOV_R_CV, MUCOV_R_LO, MUCOV_R_HI  absolute r values
+	//   MUCOV_TAG                           suffix for the output directory / file (default: none)
+	auto envOr = [](const char* name, double def) {
+	    const char* v = gSystem->Getenv(name);
+	    return v ? std::atof(v) : def;
+	};
+	const double R_CV = envOr("MUCOV_R_CV", MUON_FRAC_NOM);
+	const double R_LO = envOr("MUCOV_R_LO", R_CV * (1.0 - MUON_COMP_UNC));
+	const double R_HI = envOr("MUCOV_R_HI", R_CV * (1.0 + MUON_COMP_UNC));
+	const TString MUCOV_TAG = gSystem->Getenv("MUCOV_TAG") ? TString("_") + gSystem->Getenv("MUCOV_TAG") : TString("");
+
+	// Central-value reweighting of the MC (applied to every event weight, = 1 with the defaults)
+	const double cvMuonScale = R_CV / MUON_FRAC_NOM;
+	const double cvPionScale = (1.0 - R_CV) / PION_FRAC_NOM;
+	auto cvCompositionWeight = [&](int primaryPDG) {
+	    if (primaryPDG == 13)   return cvMuonScale;
+	    if (primaryPDG == -211) return cvPionScale;
+	    return 1.0;
+	};
 
 	const int kMinusSigma = 0;
 	const int kPlusSigma  = 1;
 
+	// Universe scales relative to the central value
 	double muonScale[2] = {
-	    1.0 - MUON_COMP_UNC,
-	    1.0 + MUON_COMP_UNC
+	    R_LO / R_CV,
+	    R_HI / R_CV
 	};
 
 	double pionScale[2] = {
-	    1.0 + PION_COMP_UNC,
-	    1.0 - PION_COMP_UNC
+	    (1.0 - R_LO) / (1.0 - R_CV),
+	    (1.0 - R_HI) / (1.0 - R_CV)
 	};
+
+	std::cout << "\nMuon fraction r: CV = " << R_CV << " (MC " << MUON_FRAC_NOM << "), universes = "
+	          << R_LO << ", " << R_HI << "\nCV scales: muon " << cvMuonScale << ", pion " << cvPionScale << std::endl;
 
 	auto beamCompositionWeight = [&](int primaryPDG, int iUniv) {
 
@@ -70,8 +93,8 @@ void BeamlineMuCov() {
 	for (int iUniv = 0; iUniv < NUM_UNIVERSES; ++iUniv) {
 
 	    double closure =
-		PION_FRAC_NOM * pionScale[iUniv]
-		+ MUON_FRAC_NOM * muonScale[iUniv];
+		(1.0 - R_CV) * pionScale[iUniv]
+		+ R_CV * muonScale[iUniv];
 
 	    std::cout
 		<< "Universe " << iUniv
@@ -529,7 +552,6 @@ void BeamlineMuCov() {
                 std::swap(ev.recoEndY[trk_idx], ev.recoBeginY[trk_idx]);
                 std::swap(ev.recoEndZ[trk_idx], ev.recoBeginZ[trk_idx]);
 
-                std::reverse(ev.recoResR[trk_idx].begin(), ev.recoResR[trk_idx].end());
                 std::reverse(ev.recoDEDX[trk_idx].begin(), ev.recoDEDX[trk_idx].end());
             } else {
                 ev.isTrackInverted.push_back(false);
@@ -1256,10 +1278,11 @@ void BeamlineMuCov() {
 
         // At this point, we want to fill the incident kinetic energy histograms
         double WCKE             = TMath::Sqrt(ev.WCTrackMomentum * ev.WCTrackMomentum + PionMass * PionMass) - PionMass;
-        double calculatedEnLoss = energyLossCalculation(ev.WC4PrimaryX, ev.trajectoryInitialMomentumX, isData);
+        double calculatedEnLoss = energyLossCalculation(ev.WC4PrimaryX, ev.trajectoryInitialMomentumX, isData, WCKE);
         const double initialKE  = WCKE - calculatedEnLoss;
 
         ev.weight *= GetKEWeight(hWeightsFrontFace, initialKE);
+        ev.weight *= cvCompositionWeight(ev.truthPrimaryPDG);
 
         ///////////////////////////
         // Get truth information //
@@ -1405,12 +1428,14 @@ void BeamlineMuCov() {
         }
 
         // Check these are in order
+        bool reverseBack = false;
         if (ev.wcMatchZPos.size() > 1 && ev.wcMatchZPos.front() > ev.wcMatchZPos.back()) {
             std::reverse(ev.wcMatchZPos.begin(), ev.wcMatchZPos.end());
             std::reverse(ev.wcMatchDEDX.begin(), ev.wcMatchDEDX.end());
             std::reverse(ev.wcMatchEDep.begin(), ev.wcMatchEDep.end());
             std::reverse(ev.wcMatchXPos.begin(), ev.wcMatchXPos.end());
             std::reverse(ev.wcMatchYPos.begin(), ev.wcMatchYPos.end());
+            reverseBack = true;
         }
 
         // At this point, we want to fill the incident kinetic energy histograms
@@ -1446,6 +1471,15 @@ void BeamlineMuCov() {
         }
 
         double energyAtVertex = initialKE - energyDeposited;
+
+        // Restore the original ordering: the stitched-segment PID below indexes these from the track end
+        if (reverseBack) {
+            std::reverse(ev.wcMatchZPos.begin(), ev.wcMatchZPos.end());
+            std::reverse(ev.wcMatchDEDX.begin(), ev.wcMatchDEDX.end());
+            std::reverse(ev.wcMatchEDep.begin(), ev.wcMatchEDep.end());
+            std::reverse(ev.wcMatchXPos.begin(), ev.wcMatchXPos.end());
+            std::reverse(ev.wcMatchYPos.begin(), ev.wcMatchYPos.end());
+        }
 
 	double interactingWeightUniv[2];
 
@@ -2839,8 +2873,14 @@ void BeamlineMuCov() {
     // Save covariance matrix //
     ////////////////////////////
 
-    TFile* saveFile = new TFile("/exp/lariat/app/users/mking/abs4/analysis/LArIATCode/histos/beamlinemu/Measure.root", "RECREATE");
+    gSystem->mkdir("/exp/lariat/app/users/mking/abs4/analysis/LArIATCode/histos/beamlinemu" + MUCOV_TAG, true);
+    TFile* saveFile = new TFile("/exp/lariat/app/users/mking/abs4/analysis/LArIATCode/histos/beamlinemu" + MUCOV_TAG + "/Measure.root", "RECREATE");
     saveFile->cd();
     hMeasureCovMatrix->Write("", TObject::kOverwrite);
+    // Extra outputs for comparing composition choices (CV and universe measured vectors, incident flux)
+    hMeasureNominal->Write("", TObject::kOverwrite);
+    hSignalNominal->Write("", TObject::kOverwrite);
+    hPionIncidentKENom->Write("hPionIncidentKENom", TObject::kOverwrite);
+    for (TH1D* h : MeasureVectorUnivs) h->Write("", TObject::kOverwrite);
     saveFile->Close();
 }

@@ -143,7 +143,7 @@ void ReweightKE() {
         double den              = TMath::Sqrt(1 + tanThetaCosPhi * tanThetaCosPhi);
         double onTheFlyPz       = ev.WCTrackMomentum / den;
         double onTheFlyPx       = onTheFlyPz * tanThetaSinPhi;
-        double calculatedEnLoss = energyLossCalculation(ev.WC4PrimaryX, onTheFlyPx, true);
+        double calculatedEnLoss = energyLossCalculation(ev.WC4PrimaryX, onTheFlyPx, true, WCKE);
         double frontFaceKE      = WCKE - calculatedEnLoss;
         hFrontFaceKEPreMatch->Fill(frontFaceKE);
 

@@ -38,7 +38,8 @@ void EnergyRecoCov() {
 
     int FontStyle = 132;
     double TextSize = 0.06;
-    TString SaveDir = "/exp/lariat/app/users/mking/abs4/analysis/LArIATCode/figs/Systematics/";
+    // TString SaveDir = "/exp/lariat/app/users/mking/abs4/analysis/LArIATCode/figs/Systematics/";
+    TString SaveDir = "/exp/lariat/app/users/epelaez/analysis_matt/figs/SystematicsDev/";
 
     // Load files
     TChain* Chain = new TChain("anatree/anatree");
@@ -384,7 +385,7 @@ void EnergyRecoCov() {
     //////////////////////
 
     bool verbose = false;
-    const Long64_t USE_NUM_EVENTS = 100;
+    const Long64_t USE_NUM_EVENTS = 100000;
     const Long64_t NUM_ENTRIES = Chain->GetEntries();
     //const Long64_t NUM_TO_RUN = std::min(USE_NUM_EVENTS, NUM_ENTRIES);
     const Long64_t NUM_TO_RUN = NUM_ENTRIES;    
@@ -396,7 +397,7 @@ void EnergyRecoCov() {
         if (Chain->GetEntry(i++) <= 0) break;
 
         // Make script go faster
-        // if (i > USE_NUM_EVENTS) break;
+        if (i > USE_NUM_EVENTS) break;
 
         // Reset variables
         if (verbose) std::cout << std::endl;
@@ -482,7 +483,6 @@ void EnergyRecoCov() {
                 std::swap(ev.recoEndY[trk_idx], ev.recoBeginY[trk_idx]);
                 std::swap(ev.recoEndZ[trk_idx], ev.recoBeginZ[trk_idx]);
 
-                std::reverse(ev.recoResR[trk_idx].begin(), ev.recoResR[trk_idx].end());
                 std::reverse(ev.recoDEDX[trk_idx].begin(), ev.recoDEDX[trk_idx].end());
             } else {
                 ev.isTrackInverted.push_back(false);
@@ -1209,10 +1209,11 @@ void EnergyRecoCov() {
 
         // At this point, we want to fill the incident kinetic energy histograms
         double WCKE             = TMath::Sqrt(ev.WCTrackMomentum * ev.WCTrackMomentum + PionMass * PionMass) - PionMass;
-        double calculatedEnLoss = energyLossCalculation(ev.WC4PrimaryX, ev.trajectoryInitialMomentumX, isData);
+        double calculatedEnLoss = energyLossCalculation(ev.WC4PrimaryX, ev.trajectoryInitialMomentumX, isData, WCKE);
         const double initialKE  = WCKE - calculatedEnLoss;
 
         ev.weight *= GetKEWeight(hWeightsFrontFace, initialKE);
+        ev.weight *= CompositionCVWeight(ev.truthPrimaryPDG); // = 1 unless MUON_CV_R is set
 
         ///////////////////////////
         // Get truth information //
@@ -1358,19 +1359,23 @@ void EnergyRecoCov() {
         }
 
         // Check these are in order
+        bool reverseBack = false;
         if (ev.wcMatchZPos.size() > 1 && ev.wcMatchZPos.front() > ev.wcMatchZPos.back()) {
             std::reverse(ev.wcMatchZPos.begin(), ev.wcMatchZPos.end());
             std::reverse(ev.wcMatchDEDX.begin(), ev.wcMatchDEDX.end());
             std::reverse(ev.wcMatchEDep.begin(), ev.wcMatchEDep.end());
             std::reverse(ev.wcMatchXPos.begin(), ev.wcMatchXPos.end());
             std::reverse(ev.wcMatchYPos.begin(), ev.wcMatchYPos.end());
+            reverseBack = true;
         }
 
         // At this point, we want to fill the incident kinetic energy histograms
 
         // Uncertainties based off Elena's paper
         double p_beam_unc = ev.WCTrackMomentum * 0.02;
-        double e_loss_unc = 6.4; // 6.4 MeV, refer to Figure 12
+        // Upstream energy-loss uncertainty. Widened from 6.4 MeV (pi- Ar paper, Fig. 12) to 16 MeV to cover the
+        // data/MC offset seen with stopping pions (studies/stopping_pion_eloss/README.md). E_LOSS_UNC overrides it.
+        static const double e_loss_unc = []() { const char* v = std::getenv("E_LOSS_UNC"); return v ? std::atof(v) : 16.0; }();
         double e_dep_unc  = 0.07; // 0.07 MeV, refer to Figure 11
 
         double energyDeposited = 0;
@@ -1413,6 +1418,15 @@ void EnergyRecoCov() {
 
         // Get energy at vertex and its uncertainty
         double energyAtVertex = initialKE - energyDeposited;
+
+        // Restore the original ordering: the stitched-segment PID below indexes these from the track end
+        if (reverseBack) {
+            std::reverse(ev.wcMatchZPos.begin(), ev.wcMatchZPos.end());
+            std::reverse(ev.wcMatchDEDX.begin(), ev.wcMatchDEDX.end());
+            std::reverse(ev.wcMatchEDep.begin(), ev.wcMatchEDep.end());
+            std::reverse(ev.wcMatchXPos.begin(), ev.wcMatchXPos.end());
+            std::reverse(ev.wcMatchYPos.begin(), ev.wcMatchYPos.end());
+        }
         double energyAtVertex_unc = std::sqrt(
             p_beam_unc * p_beam_unc + 
             e_loss_unc * e_loss_unc + 
@@ -1770,7 +1784,8 @@ void EnergyRecoCov() {
 	}
 
 	for (int iUniv = 0; iUniv < NUM_UNIVERSES; ++iUniv) {
-	    TString sigmaLabel = (iUniv == 0) ? "Minus1Sigma" : "Plus1Sigma";
+	    // Universe 0 shifts the KE up (+1 sigma), universe 1 shifts it down (-1 sigma)
+	    TString sigmaLabel = (iUniv == 0) ? "Plus1Sigma" : "Minus1Sigma";
 
 	    for (int iReco = 0; iReco < NUM_SIGNAL_TYPES; ++iReco) {
 
@@ -1841,6 +1856,38 @@ void EnergyRecoCov() {
 	    BreakdownStacked,
 	    BreakdownAsPoints
 	);
+
+    // CV vs +/-1 sigma comparison of the selected interacting counts
+    std::vector<TH1D*> InteractingCVHists     = {hPionAbs0pKENom,     hPionAbsNpKENom,     hPionScatterKENom};
+    std::vector<TH1D*> InteractingPlusHists   = {PionAbs0pKEUnivs[0], PionAbsNpKEUnivs[0], PionScatterKEUnivs[0]};
+    std::vector<TH1D*> InteractingMinusHists  = {PionAbs0pKEUnivs[1], PionAbsNpKEUnivs[1], PionScatterKEUnivs[1]};
+    std::vector<TString> InteractingTitles    = {"Reco Abs 0p interacting", "Reco Abs Np interacting", "Reco Scatter interacting"};
+    for (int iReco = 0; iReco < NUM_SIGNAL_TYPES; ++iReco) {
+        PrintUniverseComparisonPlot(
+            SaveDir + "EnergyReco/",
+            recoNames[iReco] + "InteractingUnivComparison",
+            InteractingCVHists[iReco],
+            InteractingPlusHists[iReco],
+            InteractingMinusHists[iReco],
+            InteractingTitles[iReco],
+            "Kinetic energy [MeV]",
+            "Counts",
+            FontStyle,
+            TextSize
+        );
+    }
+    PrintUniverseComparisonPlot(
+        SaveDir + "EnergyReco/",
+        "IncidentUnivComparison",
+        hPionIncidentKENom,
+        PionIncidentKEUnivs[0],
+        PionIncidentKEUnivs[1],
+        "Reco incident",
+        "Kinetic energy [MeV]",
+        "Counts",
+        FontStyle,
+        TextSize
+    );
 
     //////////////////////////////
     // Cross-section extraction //

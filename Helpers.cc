@@ -10,15 +10,42 @@ double energyLossCalculation(double x, double px, bool isData) {
     double discriminant = 0.0733 * px + 1.3 * x - 31; // original code 
     // double discriminant = px + 0.02 * x - 0.4; // paper
     
+    // Values from E. Gramellini's thesis (Yale 2018), Sec. 5.4 / Table 5.5; data = MC - 7 MeV for the 3 cm of excess
+    // argon in the MC geometry. E_LOSS_DATA_SHIFT [MeV] adds an empirical correction to the data values only
+    // (stopping-pion study: studies/stopping_pion_eloss/README.md). Unset = 0.
+    static const double dataShift = []() { const char* v = std::getenv("E_LOSS_DATA_SHIFT"); return v ? std::atof(v) : 0.0; }();
     if (discriminant > 0) {
         // particles going through the halo hole
-        if (isData) return 17.5;
+        if (isData) return 17.5 + dataShift;
         else return 24.5;
     } else {
         // particles going through the halo paddle
-        if (isData) return 25.5;
+        if (isData) return 25.5 + dataShift;
         else return 32.5;
     }
+}
+
+// Energy loss with the beamline KE available. If E_LOSS_TABLE points to a ROOT file with TGraphs gLossHole and
+// gLossPaddle (mean true MC loss WC4 -> TPC front face vs KE_WC, made by studies/stopping_pion_eloss/MakeElossTable.C),
+// the MC uses the table and the data use table + E_LOSS_DATA_SHIFT (the measured data - MC difference). Otherwise
+// this falls back to the fixed values above.
+double energyLossCalculation(double x, double px, bool isData, double keWC) {
+    static TGraph* gHole = nullptr; static TGraph* gPaddle = nullptr; static bool init = false;
+    if (!init) {
+        init = true;
+        if (const char* f = std::getenv("E_LOSS_TABLE")) {
+            TFile* tf = TFile::Open(f);
+            if (tf && !tf->IsZombie()) { gHole = (TGraph*) tf->Get("gLossHole"); gPaddle = (TGraph*) tf->Get("gLossPaddle"); }
+            std::cout << "Energy-loss table " << f << (gHole && gPaddle ? " loaded" : " NOT loaded, using fixed values") << std::endl;
+        }
+    }
+    if (!gHole || !gPaddle) return energyLossCalculation(x, px, isData);
+    static const double dataShift = []() { const char* v = std::getenv("E_LOSS_DATA_SHIFT"); return v ? std::atof(v) : 0.0; }();
+    bool hole = (0.0733 * px + 1.3 * x - 31) > 0;
+    TGraph* g = hole ? gHole : gPaddle;
+    double lo = g->GetX()[0], hi = g->GetX()[g->GetN() - 1];
+    double loss = g->Eval(std::min(std::max(keWC, lo), hi));
+    return isData ? loss + dataShift : loss;
 }
 
 bool isHitNearPrimary(
