@@ -2494,7 +2494,9 @@ void RecoClassify3Cat() {
                     secondaryTaggedOther++;
                     if (secondaryMeanDEDX <= MEAN_DEDX_THRESHOLD) {
                         otherTaggedPion++;
-                    } else if (secondaryMeanDEDX > MEAN_DEDX_THRESHOLD) {
+                    } else {
+                        // Same as DataClassify.cc and the systematics macros: anything not pion-like is counted as a
+                        // proton, including secondaries with no calorimetry points (mean dE/dx undefined)
                         otherTaggedProton++;
                     }
 
