@@ -385,9 +385,7 @@ void EnergyRecoCov() {
     //////////////////////
 
     bool verbose = false;
-    const Long64_t USE_NUM_EVENTS = 100000;
     const Long64_t NUM_ENTRIES = Chain->GetEntries();
-    //const Long64_t NUM_TO_RUN = std::min(USE_NUM_EVENTS, NUM_ENTRIES);
     const Long64_t NUM_TO_RUN = NUM_ENTRIES;    
 
     Long64_t i = 0;
@@ -396,8 +394,6 @@ void EnergyRecoCov() {
         if (SKIP_INDICES.count(i)) { i++; continue; }
         if (Chain->GetEntry(i++) <= 0) break;
 
-        // Make script go faster
-        if (i > USE_NUM_EVENTS) break;
 
         // Reset variables
         if (verbose) std::cout << std::endl;
