@@ -424,10 +424,6 @@ void DataUnfold() {
         ShapeUncPerInteraction[signalBin]->SetBinContent(energyBin + 1, shapesigma);
     }
     for (int i = 0; i < NUM_SIGNAL_TYPES; ++i) {
-        reweightOneDHisto(UnfPerInteraction[i], 100.);
-        reweightOneDHisto(TotalUncPerInteraction[i], 100.);
-        reweightOneDHisto(StatUncPerInteraction[i], 100.);
-        reweightOneDHisto(ShapeUncPerInteraction[i], 100.);
     }
 
     // Total-from-sources in quadrature (per bin) (store sigma, variance, and %)
@@ -503,9 +499,6 @@ void DataUnfold() {
                 hFracScatter_k->SetBinContent(energyBin + 1, fracPct);
             }
         }
-        reweightOneDHisto(hUncAbs0p_k,   100.);
-        reweightOneDHisto(hUncAbsNp_k,   100.);
-        reweightOneDHisto(hUncScatter_k, 100.);
 
         // store totals
         UncTotal.push_back(hUnc);
@@ -802,7 +795,6 @@ void DataUnfold() {
         auto [signalBin, energyBin] = unflattenIndex(idx, NUM_BINS_KE);
         TrueKE[signalBin]->SetBinContent(energyBin + 1, TrueSignal(idx));
     }
-    for (int i = 0; i < NUM_SIGNAL_TYPES; ++i) reweightOneDHisto(TrueKE[i],  100.);
 
     PrintDataUnfoldedStatShapePlot(
         SaveDir,

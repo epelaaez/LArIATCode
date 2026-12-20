@@ -3979,10 +3979,6 @@ void RecoClassify3Cat() {
             trueNoThinXSec->SetBinContent(iBin, XSEC_UNITS * (-std::log(1 - (TotalEventsHistos[i]->GetBinContent(iBin) / hTrueIncidentKE->GetBinContent(iBin)))));
         }
 
-        // Make contents per 100 MeV
-        reweightOneDHisto(unfXSec, 100.);
-        reweightOneDHisto(trueXSec, 100.);
-        reweightOneDHisto(trueNoThinXSec, 100.);
     }
 
     // True "other" cross-section
@@ -3990,7 +3986,6 @@ void RecoClassify3Cat() {
         hTruePionOtherCrossSection->SetBinContent(iBin, XSEC_UNITS * (hTrueOtherKE->GetBinContent(iBin) / hTrueIncidentKE->GetBinContent(iBin)));
         hTruePionChExchCrossSection->SetBinContent(iBin, XSEC_UNITS * (hTrueChExchKE->GetBinContent(iBin) / hTrueIncidentKE->GetBinContent(iBin)));
     }
-    reweightOneDHisto(hTruePionOtherCrossSection, 100.); reweightOneDHisto(hTruePionChExchCrossSection, 100.);
 
     ///////////////////////////
     // Make plots per 50 MeV //
